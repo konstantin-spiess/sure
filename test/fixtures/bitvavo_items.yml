@@ -1,0 +1,18 @@
+one:
+  family: dylan_family
+  name: My Bitvavo
+  api_key: test_bitvavo_key_123
+  api_secret: test_bitvavo_secret_456
+  status: good
+  institution_name: Bitvavo
+  institution_domain: bitvavo.com
+  institution_url: https://bitvavo.com
+  institution_color: "#0051FF"
+
+requires_update:
+  family: dylan_family
+  name: Stale Bitvavo
+  api_key: old_bitvavo_key
+  api_secret: old_bitvavo_secret
+  status: requires_update
+  institution_name: Bitvavo

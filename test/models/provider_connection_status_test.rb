@@ -90,6 +90,18 @@ class ProviderConnectionStatusTest < ActiveSupport::TestCase
     assert_equal true, kraken_status[:credentials_configured]
   end
 
+  test "bitvavo provider status is included without credential fields" do
+    statuses = ProviderConnectionStatus.for_family(families(:dylan_family))
+    bitvavo_statuses = statuses.select { |status| status[:provider] == "bitvavo" }
+
+    assert_equal families(:dylan_family).bitvavo_items.count, bitvavo_statuses.size
+    bitvavo_statuses.each do |status|
+      assert_equal "BitvavoItem", status[:provider_type]
+      refute_includes status.keys, :api_key
+      refute_includes status.keys, :api_secret
+    end
+  end
+
   test "simplefin provider status does not require setup token after partial account sync" do
     family = families(:dylan_family)
     item = SimplefinItem.create!(

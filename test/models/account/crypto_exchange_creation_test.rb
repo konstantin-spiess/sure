@@ -3,8 +3,8 @@
 require "test_helper"
 
 # Covers the Account factory shared by every crypto-exchange integration:
-# `create_from_crypto_exchange_account`, reached through Kraken, Binance and
-# CoinSpot.
+# `create_from_crypto_exchange_account`, reached through Kraken, Binance,
+# CoinSpot and Bitvavo.
 class Account::CryptoExchangeCreationTest < ActiveSupport::TestCase
   setup do
     @family = families(:dylan_family)
@@ -67,6 +67,18 @@ class Account::CryptoExchangeCreationTest < ActiveSupport::TestCase
     assert_equal 650, account.balance
   end
 
+  test "a Bitvavo exchange account opens at zero in the family currency" do
+    @family.update!(currency: "USD")
+    ExchangeRate.create!(from_currency: "EUR", to_currency: "USD", date: Date.current, rate: 1.1)
+
+    account = Account.create_from_bitvavo_account(bitvavo_account(current_balance: 1_000))
+
+    assert_equal "USD", account.currency
+    assert_equal 1_100, account.balance
+    assert_equal 0, account.opening_anchor_balance
+    assert_equal "exchange", account.accountable.subtype
+  end
+
   # Relabelling 1,000 USD as 1,000 EUR would be wrong by the whole rate. The
   # first sync writes the converted balance; until then zero is the honest figure.
   test "an exchange account starts at zero when no rate is available" do
@@ -101,6 +113,17 @@ class Account::CryptoExchangeCreationTest < ActiveSupport::TestCase
         account_id: "combined",
         account_type: "combined",
         currency: currency,
+        current_balance: current_balance
+      )
+    end
+
+    def bitvavo_account(current_balance:)
+      item = BitvavoItem.create!(family: @family, name: "Bitvavo", api_key: "v", api_secret: "s")
+      item.bitvavo_accounts.create!(
+        name: "Bitvavo",
+        account_id: "combined",
+        account_type: "combined",
+        currency: "EUR",
         current_balance: current_balance
       )
     end

@@ -1,0 +1,91 @@
+<div id="bitvavo-providers-panel" class="space-y-4">
+  <% items = local_assigns[:bitvavo_items] || @bitvavo_items || Current.family.bitvavo_items.for_panel %>
+
+  <%= render DS::Alert.new(
+        variant: :warning,
+        title: t("settings.providers.bitvavo_panel.read_only_title"),
+        message: t("settings.providers.bitvavo_panel.read_only_body")
+      ) %>
+
+  <%= render "settings/providers/setup_steps",
+             steps: [
+               t("settings.providers.bitvavo_panel.step1_html").html_safe,
+               t("settings.providers.bitvavo_panel.step2"),
+               t("settings.providers.bitvavo_panel.step3")
+             ] %>
+
+  <% error_msg = local_assigns[:error_message] || @error_message %>
+  <% if error_msg.present? %>
+    <%= render DS::Alert.new(message: error_msg, variant: :error) %>
+  <% end %>
+
+  <% if items.any? %>
+    <div class="space-y-3">
+      <% items.each do |item| %>
+        <%= render DS::Disclosure.new(variant: :card) do |disclosure| %>
+          <% disclosure.with_summary_content do %>
+            <div class="flex items-center justify-between gap-3 w-full">
+              <div class="flex items-center gap-3 min-w-0">
+                <%= render ProviderLogo.new(provider_key: :bitvavo) %>
+                <div class="min-w-0">
+                  <p class="font-medium text-primary truncate"><%= item.name %></p>
+                  <p class="text-xs text-secondary">
+                    <% recovery = item.connection_error if Current.user&.admin? %>
+                    <% if item.syncing? %>
+                      <%= t("settings.providers.bitvavo_panel.syncing") %>
+                    <% elsif recovery.present? %>
+                      <%= recovery %>
+                    <% else %>
+                      <%= item.sync_status_summary %>
+                    <% end %>
+                  </p>
+                </div>
+              </div>
+            </div>
+          <% end %>
+
+          <div class="mt-4 space-y-4">
+            <div class="flex flex-wrap items-center gap-2">
+              <%= render DS::Button.new(
+                text: t("settings.providers.bitvavo_panel.sync"),
+                icon: "refresh-cw",
+                variant: :outline,
+                size: :sm,
+                href: sync_bitvavo_item_path(item, source: "panel"),
+                method: :post,
+                disabled: item.syncing?
+              ) %>
+
+              <%= render DS::Link.new(
+                text: t("settings.providers.bitvavo_panel.setup_accounts"),
+                icon: "settings",
+                variant: "secondary",
+                href: setup_accounts_bitvavo_item_path(item),
+                frame: :modal
+              ) %>
+
+              <%= render DS::Button.new(
+                text: t("settings.providers.bitvavo_panel.disconnect"),
+                icon: "trash-2",
+                variant: :outline_destructive,
+                size: :sm,
+                href: bitvavo_item_path(item),
+                method: :delete,
+                data: { turbo_confirm: t("settings.providers.bitvavo_panel.disconnect_confirm", name: item.name) }
+              ) %>
+            </div>
+
+            <%= render "bitvavo_items/connection_form", item: item %>
+          </div>
+        <% end %>
+      <% end %>
+    </div>
+  <% end %>
+
+  <% bitvavo_item = Current.family.bitvavo_items.build(name: t("settings.providers.bitvavo_panel.default_connection_name")) %>
+  <% if items.any? %>
+    <%= render "settings/providers/add_connection_heading", label: t("settings.providers.bitvavo_panel.add_connection") %>
+  <% end %>
+
+  <%= render "bitvavo_items/connection_form", item: bitvavo_item %>
+</div>

@@ -1,0 +1,8 @@
+one:
+  bitvavo_item: one
+  name: Bitvavo
+  account_id: combined
+  account_type: combined
+  currency: EUR
+  current_balance: 2050.00
+  extra: {}

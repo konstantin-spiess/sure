@@ -77,7 +77,7 @@ module ActiveRecordEncryptionConfig
   # older, narrower version back into "not complete" until they re-run the
   # task - otherwise the legacy-plaintext fallback would get disabled for
   # models the install's last backfill never actually covered.
-  CURRENT_BACKFILL_VERSION = 13
+  CURRENT_BACKFILL_VERSION = 14
 
   # Single source of truth for which models/fields security:backfill_encryption
   # covers, keyed by the same symbol the task's `results` hash uses. Model
@@ -114,6 +114,7 @@ module ActiveRecordEncryptionConfig
     fio_items: [ "FioItem", %i[token raw_payload raw_institution_payload] ],
     akahu_items: [ "AkahuItem", %i[app_token user_token raw_payload raw_institution_payload] ],
     binance_items: [ "BinanceItem", %i[api_key api_secret raw_payload] ],
+    bitvavo_items: [ "BitvavoItem", %i[api_key api_secret raw_payload] ],
     brex_items: [ "BrexItem", %i[token raw_payload raw_institution_payload] ],
     coinbase_items: [ "CoinbaseItem", %i[api_key api_secret raw_payload raw_institution_payload] ],
     coinspot_items: [ "CoinspotItem", %i[api_key api_secret raw_payload] ],
@@ -148,6 +149,7 @@ module ActiveRecordEncryptionConfig
     monobank_accounts: [ "MonobankAccount", %i[raw_payload raw_transactions_payload] ],
     akahu_accounts: [ "AkahuAccount", %i[raw_payload raw_transactions_payload formatted_account] ],
     binance_accounts: [ "BinanceAccount", %i[raw_payload raw_transactions_payload] ],
+    bitvavo_accounts: [ "BitvavoAccount", %i[raw_payload raw_transactions_payload] ],
     brex_accounts: [ "BrexAccount", %i[raw_payload raw_transactions_payload] ],
     ibkr_accounts: [ "IbkrAccount", %i[raw_holdings_payload raw_activities_payload raw_cash_report_payload raw_equity_summary_payload] ],
     indexa_capital_accounts: [ "IndexaCapitalAccount", %i[raw_payload raw_holdings_payload raw_activities_payload] ],
