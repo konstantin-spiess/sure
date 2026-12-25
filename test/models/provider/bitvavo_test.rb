@@ -183,6 +183,17 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
     assert_kind_of Net::OpenTimeout, error.cause
   end
 
+  test "transport failures on staking are safe for the provider fallback" do
+    [ Errno::ENETUNREACH, Errno::EPIPE, Errno::ECONNABORTED, IOError, Net::HTTPBadResponse ].each do |type|
+      stub_request(:get, "#{BASE}/v2/stakingBalance").to_raise(type.new("sensitive details"))
+
+      error = assert_raises(Provider::Bitvavo::ApiError) { @provider.staking_balance }
+
+      assert_instance_of type, error.cause
+      assert_equal "Bitvavo API request failed: #{type.name}", error.message
+    end
+  end
+
   test "error messages never contain the key, the secret or a signature" do
     signature = OpenSSL::HMAC.hexdigest("SHA256", API_SECRET, "#{NOW_MS}GET/v2/balance")
     echoed = "Rejected #{API_KEY} signed with #{API_SECRET} as #{signature}."
@@ -228,11 +239,13 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
   test "requests are spaced by the minimum interval, overridable through the environment" do
     provider = Provider::Bitvavo.new(api_key: API_KEY, api_secret: API_SECRET)
 
-    assert_equal Provider::Bitvavo::MIN_REQUEST_INTERVAL, provider.send(:min_request_interval)
+    slept = record_sleeps(provider)
+    stub_request(:get, "#{BASE}/v2/balance").to_return(json_response([]))
 
-    with_env_overrides("BITVAVO_MIN_REQUEST_INTERVAL" => "0.5") do
-      assert_equal 0.5, provider.send(:min_request_interval)
-    end
+    2.times { provider.balance }
+    with_env_overrides("BITVAVO_MIN_REQUEST_INTERVAL" => "0.5") { provider.balance }
+
+    assert_equal [ Provider::Bitvavo::MIN_REQUEST_INTERVAL, 0.5 ], slept
   end
 
   test "waits for the budget to reset before the next request when few points remain" do

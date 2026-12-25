@@ -71,16 +71,7 @@ class Provider::Bitvavo
 
   MAX_HISTORY_ITEMS = 100
 
-  NETWORK_ERRORS = [
-    Timeout::Error, # includes Net::OpenTimeout and Net::ReadTimeout
-    SocketError,
-    EOFError,
-    Errno::ECONNREFUSED,
-    Errno::ECONNRESET,
-    Errno::EHOSTUNREACH,
-    Errno::ETIMEDOUT,
-    OpenSSL::SSL::SSLError
-  ].freeze
+  NETWORK_ERRORS = (Provider::HttpTransport::TRANSPORT_ERRORS + [ Errno::ECONNABORTED ]).freeze
 
   DECIMAL_FORMAT = /\A-?\d+(?:\.\d+)?\z/
   QUERY_STRING = /\?[^\s"'<>]*=[^\s"'<>]*/
