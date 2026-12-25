@@ -1,0 +1,107 @@
+---
+en:
+  bitvavo_items:
+    provider_connection:
+      default_name: Bitvavo
+      default_description: Link to a Bitvavo exchange account
+      name: "Bitvavo - %{name}"
+      description: "Link to %{name}"
+    create:
+      default_name: Bitvavo
+      success: Successfully connected to Bitvavo. Your exchange account is being synced.
+    update:
+      success: Successfully updated Bitvavo connection.
+    destroy:
+      success: Scheduled Bitvavo connection for deletion.
+      unlink_failed: Could not disconnect Bitvavo. Try disconnecting again.
+      enqueue_failed: The connection is still active. Try disconnecting again to remove the saved credentials.
+    select_accounts:
+      select_connection: Choose a Bitvavo connection in Provider Settings.
+      no_credentials_configured: Add Bitvavo API credentials before setting up accounts.
+    link_accounts:
+      select_connection: Choose a Bitvavo connection before linking accounts.
+    select_existing_account:
+      title: Link Bitvavo Account
+      no_accounts_found: No Bitvavo accounts found.
+      wait_for_sync: Wait for Bitvavo to finish syncing.
+      check_provider_health: Check that your Bitvavo API credentials are valid.
+      link: Link
+      cancel: Cancel
+    link_existing_account:
+      success: Successfully linked to Bitvavo account
+      select_connection: Choose a Bitvavo connection before linking accounts.
+      errors:
+        link_failed: Could not link the Bitvavo account. Please try again.
+        only_manual: Only manual Crypto exchange accounts without an existing provider link can be linked to Bitvavo
+        invalid_bitvavo_account: Invalid Bitvavo account
+        bitvavo_account_already_linked: This Bitvavo account is already linked
+    setup_accounts:
+      title: Import Bitvavo Account
+      subtitle: Select the exchange account to track
+      instructions: Bitvavo imports one combined Crypto exchange account for this connection, with your EUR cash and coin holdings, including coins locked in staking.
+      no_accounts: All Bitvavo accounts have been imported.
+      accounts_count:
+        one: "%{count} account available"
+        other: "%{count} accounts available"
+      select_all: Select all
+      import_selected: Import Selected
+      cancel: Cancel
+      creating: Importing...
+    complete_account_setup:
+      success:
+        one: "Imported %{count} account"
+        other: "Imported %{count} accounts"
+      processing_failed: The account was linked, but its balances could not be imported. A sync will retry the import.
+      none_selected: No accounts selected
+      no_accounts: No accounts to import
+      setup_failed:
+        one: "Failed to import %{count} account"
+        other: "Failed to import %{count} accounts"
+    bitvavo_item:
+      provider_name: Bitvavo
+      syncing: Syncing...
+      reconnect: This connection needs attention
+      deletion_in_progress: Deleting...
+      sync_status:
+        no_accounts: No accounts found
+        all_synced:
+          one: "%{count} account synced"
+          other: "%{count} accounts synced"
+        partial_sync: "%{linked_count} synced, %{unlinked_count} need setup"
+      status: "Last synced %{timestamp} ago"
+      status_with_summary: "Last synced %{timestamp} ago - %{summary}"
+      status_never: Never synced
+      delete: Delete
+      no_accounts_title: No accounts found
+      no_accounts_message: Your Bitvavo exchange account will appear here after syncing.
+      setup_needed: Account ready to import
+      setup_description: Import this Bitvavo connection as a Crypto exchange account.
+      setup_action: Import Account
+      import_accounts_menu: Import Account
+      stale_rate_warning: "Balance is approximate because the exact exchange rate for %{date} was unavailable. Will update on next sync."
+      missing_prices_warning: "Not included in the balance, because no price is available: %{symbols}. Will update on next sync."
+      stale_prices_warning: "Bitvavo has no current EUR price for %{symbols}, so the last stored price is used."
+      staking_carried_forward_warning: "Bitvavo's staking balance was unavailable, so staked amounts are from the previous sync. Will update on next sync."
+  bitvavo_item:
+    syncer:
+      checking_credentials: Checking credentials...
+      credentials_invalid: Invalid Bitvavo API credentials. Please check your API key and secret.
+      importing_accounts: Importing accounts from Bitvavo...
+      checking_configuration: Checking account configuration...
+      accounts_need_setup:
+        one: "%{count} account needs setup"
+        other: "%{count} accounts need setup"
+      processing_accounts: Processing account data...
+      processing_failed:
+        one: "%{count} Bitvavo account failed to process"
+        other: "%{count} Bitvavo accounts failed to process"
+      calculating_balances: Calculating balances...
+      errors:
+        unexpected: Bitvavo could not finish syncing. Try again later.
+        authentication: Bitvavo rejected the API key or secret. Check that both were copied completely and that the key is still active, then update the connection.
+        permission: This Bitvavo API key lacks the read-only ("View") permission. Enable it in Bitvavo's API settings, then sync again.
+        ip_not_allowed: Bitvavo refused this server's IP address. Add the address your Sure server connects from to the key's IP allowlist, or remove the restriction, then sync again.
+        clock_skew: Bitvavo rejected the request time. Check that this server's clock is correct, then sync again.
+        rate_limited: Bitvavo's rate limit was reached. Wait a few minutes, then sync again.
+        api_error: "Bitvavo could not be reached or returned an error (%{code}). Try syncing again later."
+        staking_unavailable: Bitvavo's staking balance could not be loaded. Try syncing again later.

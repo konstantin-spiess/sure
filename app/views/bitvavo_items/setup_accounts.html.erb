@@ -1,0 +1,83 @@
+<% content_for :title, t(".title") %>
+
+<%= render DS::Dialog.new do |dialog| %>
+  <% dialog.with_header(title: t(".title")) do %>
+    <div class="flex items-center gap-2">
+      <%= icon "coins", class: "text-primary" %>
+      <span class="text-primary"><%= t(".subtitle") %></span>
+    </div>
+  <% end %>
+
+  <% dialog.with_body do %>
+    <%= form_with url: complete_account_setup_bitvavo_item_path(@bitvavo_item),
+                  method: :post,
+                  local: true,
+                  id: "bitvavo-setup-form",
+                  data: {
+                    controller: "loading-button",
+                    action: "submit->loading-button#showLoading",
+                    loading_button_loading_text_value: t(".creating"),
+                    turbo_frame: "_top"
+                  },
+                  class: "space-y-6" do |form| %>
+      <%= hidden_field_tag :return_to, params[:return_to] %>
+      <div class="space-y-4">
+        <%= render DS::Note.new do %>
+          <%= t(".instructions") %>
+        <% end %>
+
+        <% if @bitvavo_accounts.empty? %>
+          <%= render DS::EmptyState.new(icon: "coins", title: t(".no_accounts")) %>
+        <% else %>
+          <div data-controller="select-all">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-sm text-secondary">
+                <%= t(".accounts_count", count: @bitvavo_accounts.size) %>
+              </span>
+              <label class="flex items-center gap-2 text-sm cursor-pointer">
+                <input type="checkbox"
+                       id="bitvavo-select-all"
+                       data-action="change->select-all#toggle"
+                       class="checkbox checkbox--dark">
+                <span class="text-secondary"><%= t(".select_all") %></span>
+              </label>
+            </div>
+
+            <div class="space-y-2 max-h-96 overflow-y-auto">
+              <% @bitvavo_accounts.each do |bitvavo_account| %>
+                <label for="ba_<%= bitvavo_account.id %>" class="flex items-center gap-3 p-3 border border-primary rounded-lg hover:bg-surface transition-colors cursor-pointer">
+                  <%= check_box_tag "selected_accounts[]",
+                                    bitvavo_account.id,
+                                    false,
+                                    id: "ba_#{bitvavo_account.id}",
+                                    class: "checkbox checkbox--dark",
+                                    data: { select_all_target: "checkbox" } %>
+                  <div class="flex-1 min-w-0">
+                    <p class="font-medium text-primary truncate"><%= bitvavo_account.name %></p>
+                  </div>
+                  <%# The figure the account opens with, in the currency it is created in. %>
+                  <% display = bitvavo_account.current_balance_in(Current.family.currency) %>
+                  <div class="text-right flex-shrink-0">
+                    <p class="text-sm font-medium text-primary"><%= format_money(display) %></p>
+                    <p class="text-xs text-secondary"><%= display.currency.iso_code %></p>
+                  </div>
+                </label>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+      </div>
+
+      <div class="flex justify-end gap-2">
+        <%= render DS::Link.new(text: t(".cancel"), variant: "secondary", href: accounts_path, frame: "_top") %>
+        <%= render DS::Button.new(
+          text: t(".import_selected"),
+          variant: "primary",
+          icon: "plus",
+          type: "submit",
+          data: { loading_button_target: "button" }
+        ) %>
+      </div>
+    <% end %>
+  <% end %>
+<% end %>

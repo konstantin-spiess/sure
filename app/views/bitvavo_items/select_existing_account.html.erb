@@ -1,0 +1,34 @@
+<%= render DS::Dialog.new do |dialog| %>
+  <% dialog.with_header(title: t(".title")) %>
+
+  <% dialog.with_body do %>
+    <% if @available_bitvavo_accounts.blank? %>
+      <%= render DS::EmptyState.new(icon: "coins", title: t(".no_accounts_found"),
+                                    description: [ t(".wait_for_sync"), t(".check_provider_health") ].join(" ")) %>
+    <% else %>
+      <%= form_with url: link_existing_account_bitvavo_items_path, method: :post, data: { turbo_frame: "_top" }, class: "space-y-4" do %>
+        <%= hidden_field_tag :account_id, @account.id %>
+        <%= hidden_field_tag :bitvavo_item_id, @bitvavo_item.id %>
+
+        <div class="space-y-2 max-h-64 overflow-auto">
+          <% @available_bitvavo_accounts.each do |bitvavo_account| %>
+            <label class="flex items-center gap-3 p-2 rounded border border-secondary hover:border-primary cursor-pointer">
+              <%= radio_button_tag :bitvavo_account_id, bitvavo_account.id, false, required: true %>
+              <div class="flex flex-col">
+                <span class="text-sm text-primary font-medium"><%= bitvavo_account.name.presence || bitvavo_account.id %></span>
+                <span class="text-xs text-secondary">
+                  <%= bitvavo_account.currency %> &bull; <%= number_with_delimiter(bitvavo_account.current_balance || 0, delimiter: ",") %>
+                </span>
+              </div>
+            </label>
+          <% end %>
+        </div>
+
+        <div class="flex items-center justify-end gap-2">
+          <%= render DS::Link.new(text: t(".cancel"), variant: :secondary, href: accounts_path, data: { turbo_frame: "_top" }) %>
+          <%= render DS::Button.new(text: t(".link"), variant: :primary, icon: "link-2", type: :submit) %>
+        </div>
+      <% end %>
+    <% end %>
+  <% end %>
+<% end %>
