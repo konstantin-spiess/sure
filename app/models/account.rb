@@ -596,6 +596,10 @@ class Account < ApplicationRecord
       create_from_crypto_exchange_account(kraken_account, family: kraken_account.kraken_item.family)
     end
 
+    def create_from_bitvavo_account(bitvavo_account)
+      create_from_crypto_exchange_account(bitvavo_account, family: bitvavo_account.bitvavo_item.family)
+    end
+
     # Creates a manual Crypto account for a newly-selected CoinSpot account,
     # owned by the connection's family.
     def create_from_coinspot_account(coinspot_account)

@@ -1,0 +1,102 @@
+<%# locals: (bitvavo_item:, unlinked_count: bitvavo_item.unlinked_accounts_count, visible_accounts:) %>
+
+<%= tag.div id: dom_id(bitvavo_item) do %>
+  <%= render DS::Disclosure.new(variant: :card, open: true) do |disclosure| %>
+    <% disclosure.with_summary_content do %>
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <%= icon "chevron-right", class: "group-open:rotate-90 motion-safe:transition-transform motion-safe:duration-150" %>
+
+          <%= render ProviderLogo.new(provider_key: :bitvavo) %>
+
+          <div class="pl-1 text-sm">
+            <div class="flex items-center gap-2">
+              <%= tag.p bitvavo_item.institution_display_name, class: "font-medium text-primary" %>
+              <% if bitvavo_item.scheduled_for_deletion? %>
+                <p class="text-destructive text-sm animate-pulse"><%= t(".deletion_in_progress") %></p>
+              <% end %>
+            </div>
+            <p class="text-xs text-secondary"><%= t(".provider_name") %></p>
+
+            <% recovery = bitvavo_item.connection_error if Current.user&.admin? %>
+            <% if bitvavo_item.syncing? %>
+              <div class="text-secondary flex items-center gap-1">
+                <%= icon "loader", size: "sm", class: "animate-spin" %>
+                <%= tag.span t(".syncing") %>
+              </div>
+            <% elsif recovery.present? %>
+              <p class="text-warning"><%= recovery %></p>
+            <% else %>
+              <p class="text-secondary">
+                <% if bitvavo_item.last_synced_at %>
+                  <%= t(".status_with_summary", timestamp: time_ago_in_words(bitvavo_item.last_synced_at), summary: bitvavo_item.sync_status_summary) %>
+                <% else %>
+                  <%= t(".status_never") %>
+                <% end %>
+              </p>
+            <% end %>
+          </div>
+        </div>
+
+        <% if Current.user&.admin? %>
+          <div class="flex items-center gap-2">
+            <%= icon(
+              "refresh-cw",
+              as_button: true,
+              href: sync_bitvavo_item_path(bitvavo_item),
+              disabled: bitvavo_item.syncing?
+            ) %>
+
+            <%= render DS::Menu.new do |menu| %>
+              <% sync_schedule_menu_item(menu, bitvavo_item) %>
+              <% if unlinked_count.to_i > 0 %>
+                <% menu.with_item(
+                  variant: "link",
+                  text: t(".import_accounts_menu"),
+                  icon: "plus",
+                  href: setup_accounts_bitvavo_item_path(bitvavo_item),
+                  frame: :modal
+                ) %>
+              <% end %>
+              <% menu.with_item(
+                variant: "button",
+                text: t(".delete"),
+                icon: "trash-2",
+                href: bitvavo_item_path(bitvavo_item),
+                method: :delete,
+                confirm: CustomConfirm.for_resource_deletion(bitvavo_item.institution_display_name, high_severity: true)
+              ) %>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <% unless bitvavo_item.scheduled_for_deletion? %>
+      <div class="space-y-4 mt-4">
+        <% if visible_accounts.any? %>
+          <%= render "accounts/index/account_groups", accounts: visible_accounts %>
+          <% bitvavo_item.accounts_with_warnings(visible_accounts.map(&:id)).flat_map(&:warning_messages).each do |message| %>
+            <%= render DS::Alert.new(message: message, variant: :warning) %>
+          <% end %>
+        <% end %>
+
+        <% stats = bitvavo_item.latest_sync_record&.sync_stats || {} %>
+        <%= render ProviderSyncSummary.new(stats: stats, provider_item: bitvavo_item, show_account_details: visible_accounts.size == bitvavo_item.accounts.size) %>
+
+        <% if unlinked_count.to_i > 0 && bitvavo_item.accounts.empty? %>
+          <%= render DS::EmptyState.new(icon: "coins", title: t(".setup_needed"), description: t(".setup_description")) do |state| %>
+            <% if Current.user&.admin? %>
+              <% state.with_action do %>
+                <%= render DS::Link.new(text: t(".setup_action"), icon: "plus", variant: "primary",
+                                        href: setup_accounts_bitvavo_item_path(bitvavo_item), frame: :modal) %>
+              <% end %>
+            <% end %>
+          <% end %>
+        <% elsif bitvavo_item.accounts.empty? && bitvavo_item.bitvavo_accounts.none? %>
+          <%= render DS::EmptyState.new(icon: "coins", title: t(".no_accounts_title"), description: t(".no_accounts_message")) %>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+<% end %>

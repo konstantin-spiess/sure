@@ -44,6 +44,7 @@ class AccountsController < ApplicationController
     )
     @binance_items = visible_provider_items(family.binance_items.ordered.with_attached_logo.includes(:binance_accounts, :accounts))
     @kraken_items = visible_provider_items(family.kraken_items.ordered.with_attached_logo.includes(:kraken_accounts, :accounts))
+    @bitvavo_items = visible_provider_items(family.bitvavo_items.ordered.with_attached_logo.includes(:accounts, bitvavo_accounts: :account))
     @coinspot_items = visible_provider_items(family.coinspot_items.ordered.with_attached_logo.includes(:coinspot_accounts, :accounts))
     @trading212_items = visible_provider_items(family.trading212_items.ordered.with_attached_logo.includes(:trading212_accounts)).sort_by(&:created_at)
     @questrade_items = visible_provider_items(family.questrade_items.ordered.with_attached_logo.includes(:accounts, questrade_accounts: :account_provider))
@@ -578,6 +579,7 @@ class AccountsController < ApplicationController
         @sophtron_items,
         @binance_items,
         @kraken_items,
+        @bitvavo_items,
         @coinspot_items,
         @trading212_items,
         @questrade_items,

@@ -134,6 +134,19 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     assert_select "##{dom_id(kraken_item)}"
   end
 
+  test "index renders bitvavo items with their sync warnings" do
+    bitvavo_item = bitvavo_items(:one)
+    bitvavo_account = bitvavo_accounts(:one)
+    bitvavo_account.update!(extra: { "bitvavo" => { "missing_prices" => [ "XYZ" ] } })
+    AccountProvider.create!(account: accounts(:crypto), provider: bitvavo_account)
+
+    get accounts_url
+
+    assert_response :success
+    assert_select "##{dom_id(bitvavo_item)}"
+    assert_includes response.body, I18n.t("bitvavo_items.bitvavo_item.missing_prices_warning", symbols: "XYZ")
+  end
+
   test "index titles each ibkr connection with its own name" do
     first = ibkr_items(:configured_item)
     first.update!(name: "IBKR Ireland")
