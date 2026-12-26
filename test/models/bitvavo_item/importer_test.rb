@@ -7,6 +7,7 @@ class BitvavoItem::ImporterTest < ActiveSupport::TestCase
     @family = families(:dylan_family)
     @item = BitvavoItem.create!(family: @family, name: "Bitvavo", api_key: "k", api_secret: "s")
     @provider = mock
+    @provider.stubs(:account_history).returns({ "currentPage" => 1, "totalPages" => 1, "maxItems" => 100, "items" => [] })
     @provider.stubs(:balance).returns([])
     @provider.stubs(:staking_balance).returns([])
     @provider.stubs(:ticker_prices).returns([])
@@ -222,7 +223,71 @@ class BitvavoItem::ImporterTest < ActiveSupport::TestCase
     assert_equal "fresh", @item.raw_payload["staking_balance_status"]
   end
 
+  test "fetches the entire bounded history with one cutoff, strips addresses and orders unique rows chronologically" do
+    travel_to Time.utc(2025, 6, 1, 12) do
+      start = 2.days.ago
+      @item.update!(sync_start_date: start)
+      bounds = { from: start.to_i * 1000, to: Time.current.to_i * 1000, max_items: 100 }
+      rows = 101.times.map do |i|
+        { "transactionId" => "id-%03d" % i, "executedAt" => (start + (i / 2).minutes).iso8601, "type" => "deposit" }
+      end
+      @provider.expects(:account_history).with(**bounds, page: 1).returns(page(1, 2, rows.reverse.first(100)))
+      @provider.expects(:account_history).with(**bounds, page: 2).returns(page(2, 2, [ rows[1], rows.first.merge("address" => "private") ]))
+      import
+      payload = @item.bitvavo_accounts.sole.raw_transactions_payload
+      assert_equal rows, payload["history"]
+      assert_equal bounds.values_at(:from, :to).map(&:to_s), payload.values_at("from_date_ms", "to_date_ms")
+      assert DebugLogEntry.exists?(message: "Duplicate Bitvavo history row", family: @family)
+    end
+  end
+
+  test "a malformed type cannot carry private data into the history snapshot" do
+    row = { "transactionId" => "bad", "type" => { "address" => "private" } }
+    @provider.stubs(:account_history).returns(page(1, 1, [ row ]))
+    import
+    assert_equal [ { "transactionId" => "bad" } ], @item.bitvavo_accounts.sole.raw_transactions_payload["history"]
+  end
+
+  test "failure after the first page preserves both the old history and balance" do
+    import
+    account = @item.bitvavo_accounts.sole
+    previous = account.attributes.slice("raw_transactions_payload", "raw_payload")
+    @provider.stubs(:balance).returns([ { "symbol" => "EUR", "available" => "77", "inOrder" => "0" } ])
+    @provider.expects(:account_history).with(has_entries(from: 0, page: 1)).returns(page(1, 2, 100.times.map { |i| { "transactionId" => i.to_s } }))
+    @provider.expects(:account_history).with(has_entries(from: 0, page: 2)).raises(Provider::Bitvavo::PermissionError)
+    assert_raises(Provider::Bitvavo::PermissionError) { import }
+    assert_equal previous, account.reload.attributes.slice(*previous.keys)
+  end
+
+  test "invalid envelopes, incomplete pages, and missing ids never replace history" do
+    import
+    account = @item.bitvavo_accounts.sole
+    previous = account.raw_transactions_payload
+    [ {}, page(2, 1, []), page(1, 2, []), page(1, 1, [ {} ]), page(1, 1, [ nil ]) ].each do |bad_page|
+      @provider.stubs(:account_history).returns(bad_page)
+      assert_raises(BitvavoItem::Importer::MalformedResponseError) { import }
+      assert_equal previous, account.reload.raw_transactions_payload
+    end
+  end
+
+  test "rejects a full first page over the page cap before requesting another page" do
+    import
+    account = @item.bitvavo_accounts.sole
+    previous = account.raw_transactions_payload
+    rows = 100.times.map { |i| { "transactionId" => i.to_s } }
+    @provider.unstub(:account_history)
+    @provider.expects(:account_history).with(has_entries(page: 1)).returns(page(1, BitvavoItem::History::MAX_PAGES + 1, rows))
+    error = assert_raises(BitvavoItem::Importer::MalformedResponseError) { import }
+    assert_equal "Bitvavo history page cap exceeded", error.message
+    log = DebugLogEntry.find_by!(family: @family, message: "Incomplete Bitvavo history page")
+    assert_equal error.message, log.metadata["reason"]
+    assert_equal previous, account.reload.raw_transactions_payload
+  end
+
   private
+    def page(number, total, rows)
+      { "currentPage" => number, "totalPages" => total, "items" => rows, "maxItems" => 100 }
+    end
 
     def import
       BitvavoItem::Importer.new(@item, bitvavo_provider: @provider).import

@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-# Fetches a Bitvavo connection's current balances and writes them, priced in
-# EUR, to its combined BitvavoAccount.
+# Fetches a Bitvavo connection's balances and history for its combined BitvavoAccount.
 #
 # A coin's quantity is available + inOrder + staked: coins locked in fixed
 # staking move from /balance to /stakingBalance, while flexible staking stays
@@ -24,8 +23,7 @@ class BitvavoItem::Importer
     @bitvavo_provider = bitvavo_provider
   end
 
-  # Any failure of /balance or /ticker/price raises before anything is
-  # written, so the previous snapshot stays as it was.
+  # Fetch the complete history before replacing either snapshot.
   def import
     balance = bitvavo_provider.balance
     balance_amounts = parse_balance(balance)
@@ -34,6 +32,8 @@ class BitvavoItem::Importer
 
     cash_eur, assets = build_assets(balance_amounts, staking_amounts, tickers)
     total_eur = (cash_eur + assets.sum { |asset| asset[:value_eur] }).round(2)
+    history = BitvavoItem::History.new(bitvavo_item, bitvavo_provider, existing_account).fetch
+    activity_tickers = activity_tickers_eur(history.fetch("history"), assets, tickers)
     capture_new_missing_prices(symbols_with(assets, "missing"))
     fetched_at = Time.current.iso8601
 
@@ -46,8 +46,10 @@ class BitvavoItem::Importer
           "staking_balance_status" => staking_status,
           "cash_eur" => decimal_string(cash_eur),
           "assets" => assets.map { |asset| serialize_asset(asset) },
+          "activity_tickers_eur" => activity_tickers,
           "fetched_at" => fetched_at
         },
+        history: history,
         total_eur: total_eur,
         assets: assets,
         staking_status: staking_status
@@ -158,6 +160,23 @@ class BitvavoItem::Importer
       end
     end
 
+    # A fully withdrawn coin can still need a fallback quote. Keep it
+    # separate from the positions contributing to the current balance.
+    def activity_tickers_eur(rows, assets, tickers)
+      symbols = rows.filter_map do |row|
+        case row["type"]
+        when "deposit" then row["receivedCurrency"]
+        when "withdrawal" then row["sentCurrency"]
+        end
+      end
+
+      (symbols.uniq - assets.pluck(:symbol) - [ CASH_CURRENCY ]).each_with_object({}) do |symbol, prices|
+        next unless symbol.is_a?(String)
+        price = usable_price(tickers["#{symbol}-#{CASH_CURRENCY}"])
+        prices[symbol] = decimal_string(price) if price
+      end
+    end
+
     # Returns [cash_eur, assets], assets sorted by symbol and without EUR.
     def build_assets(balance_amounts, staking_amounts, tickers)
       symbols = (balance_amounts.keys + staking_amounts.keys).uniq.sort
@@ -252,7 +271,7 @@ class BitvavoItem::Importer
       value.to_d.to_s("F")
     end
 
-    def upsert_bitvavo_account(raw_payload:, total_eur:, assets:, staking_status:)
+    def upsert_bitvavo_account(raw_payload:, history:, total_eur:, assets:, staking_status:)
       account = existing_account || bitvavo_item.bitvavo_accounts.build(account_id: ACCOUNT_ID)
       account.assign_attributes(
         name: bitvavo_item.institution_name.presence || "Bitvavo",
@@ -261,6 +280,7 @@ class BitvavoItem::Importer
         current_balance: total_eur,
         institution_metadata: institution_metadata(assets),
         raw_payload: raw_payload,
+        raw_transactions_payload: history,
         extra: account.extra.to_h.deep_merge("bitvavo" => {
           "missing_prices" => symbols_with(assets, "missing"),
           "stale_prices" => symbols_with(assets, "stale"),
