@@ -351,12 +351,216 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     assert entry("bonus").entryable.extra.dig("bitvavo", "price_missing")
   end
 
-  test "counts never-posted, unexpected and deferred shapes and records only changing diagnostics" do
+  test "a backfilled conversion sells and buys before a same-day sale with one EUR fee" do
+    date = Date.yesterday
+    funding = row("cash", "deposit", received: [ "EUR", "20" ], date: date - 2)
+    buy = row("buy", "buy", sent: [ "EUR", "15" ], received: [ "ETH", "3" ], date: date - 1)
+    conversion = row("swap", "convert_sell", sent: [ "ETH", "2" ], received: [ "USDC", "16" ],
+      price: "8", fees: [ "EUR", "0.25" ], date: date, hour: 10)
+    sale = row("sale", "sell", sent: [ "USDC", "4" ], received: [ "EUR", "6" ], date: date)
+    store([ funding, buy, sale ])
+    assert_empty process
+    original = entry("sale").attributes
+
+    provider = mock
+    provider.stubs(:balance).returns([ [ "EUR", "10.75" ], [ "ETH", "1" ], [ "USDC", "12" ] ].map do |symbol, qty|
+      { "symbol" => symbol, "available" => qty, "inOrder" => "0" }
+    end)
+    provider.stubs(:staking_balance).returns([])
+    provider.stubs(:ticker_prices).returns([ { "market" => "ETH-EUR", "price" => "10" }, { "market" => "USDC-EUR", "price" => "1" } ])
+    stub_history(provider, [ sale, conversion, buy, funding ])
+    @item.stubs(:bitvavo_provider).returns(provider)
+    Security.any_instance.expects(:import_provider_prices).never
+    2.times do
+      @item.import_latest_bitvavo_data
+      result = BitvavoAccount::Processor.new(@provider_account.reload).process
+      assert result[:success], result.inspect
+      assert_empty metadata["unposted"]
+      assert_empty metadata["history_mismatches"]
+    end
+    assert_equal original, entry("sale").attributes
+    assert_equal %w[bitvavo_buy bitvavo_swap_out bitvavo_swap_in bitvavo_sale], entries.trades.chronological.pluck(:external_id)
+    assert_equal [ "Sell", -2, 8, BigDecimal("-15.75"), BigDecimal("0.25"), "EUR" ], trade_entry("swap_out")
+    assert_equal [ "Buy", 16, 1, 16, 0, "EUR" ], trade_entry("swap_in")
+    assert_equal "Sell 2 ETH", entry("swap_out").name
+    assert_equal "Buy 16 USDC", entry("swap_in").name
+    assert_equal BigDecimal("10.75"), -entries.sum(:amount)
+    assert_equal BigDecimal("10.75"), @account.reload.cash_balance
+    Balance::Materializer.new(@account, strategy: :reverse).materialize_balances
+    assert_equal 1, @account.holdings.find_by!(security: @security, date: date).qty
+    assert_equal 12, @account.holdings.find_by!(security: entry("swap_in").entryable.security, date: date).qty
+    assert_equal [ 5, BigDecimal("10.75") ], @account.balances.where(date: (date - 1)..date).order(:date).pluck(:end_cash_balance)
+    assert_equal BigDecimal("5.75"), entry("swap_out").entryable.realized_gain_loss.value.amount
+    assert_equal 1, HoldingLot.find_by!(source_entry_id: entry("swap_in").id).unit_cost
+    assert_equal 2, entry("sale").entryable.realized_gain_loss.value.amount
+  end
+
+  test "an unfamiliar conversion uses the sent coin's daily value and restores either missing leg without repricing" do
+    quote = @security.prices.create!(date: @date, currency: "EUR", price: 5)
+    store([ row("swap", "new_swap", sent: [ "ETH", "2.000012" ], received: [ "SOL", "3" ], price: "77", fees: [ "EUR", "0.01104" ]) ])
+    assert_empty process
+    assert_equal [ "new_swap" ], metadata["unknown_types"]
+    assert_equal BigDecimal("10.0001"), entry("swap_in").amount
+    assert_equal BigDecimal("0.011"), entries.sum(:amount)
+    quote.update!(price: 20)
+    %w[swap_out swap_in].each do |id|
+      entry(id).destroy!
+      assert_empty process
+      assert_empty metadata["unposted"]
+      assert_equal BigDecimal("10.0001"), entry("swap_in").amount
+      assert_equal BigDecimal("0.011"), entry("swap_out").entryable.fee
+      assert_equal BigDecimal("0.011"), entries.sum(:amount)
+      assert_operator entry("swap_out").created_at, :<, entry("swap_in").created_at
+    end
+  end
+
+  test "a purchase cannot stand in for a conversion leg with the same external id" do
+    purchase = row("abc_in", "buy", sent: [ "EUR", "100" ], received: [ "SOL", "2" ], hour: 15)
+    conversion = row("abc", "convert_sell", sent: [ "ETH", "2" ], received: [ "USDC", "8" ], price: "4")
+    store([ purchase ])
+    assert_empty process
+    original = entry("abc_in").attributes
+
+    # A shorter history window may no longer include the original purchase.
+    store([ conversion ])
+    failure = process.sole
+    assert_equal "abc", failure[:transaction_id]
+    assert_equal "BitvavoAccount::ActivityProcessor::ExternalIdConflict", failure[:error_class]
+    assert_equal original, entries.sole.attributes
+  end
+
+  test "a conversion cannot claim a purchase id in the same import or hide a later collision" do
+    purchase = row("abc_out", "buy", sent: [ "EUR", "100" ], received: [ "SOL", "2" ], hour: 15)
+    conversion = row("abc", "convert_sell", sent: [ "ETH", "2" ], received: [ "USDC", "8" ], price: "4")
+    store([ conversion, purchase ])
+    2.times do
+      assert_equal "abc", process.sole[:transaction_id]
+      assert_equal "bitvavo_abc_out", entries.sole.external_id
+      assert_equal 100, entries.sole.amount
+    end
+  end
+
+  test "a later ordinary purchase cannot reuse the id of a booked conversion leg" do
+    conversion = row("abc", "convert_sell", sent: [ "ETH", "2" ], received: [ "USDC", "8" ], price: "4")
+    store([ conversion ])
+    assert_empty process
+    store([ conversion, row("abc_in", "buy", sent: [ "EUR", "100" ], received: [ "SOL", "2" ]) ])
+    assert_equal "abc_in", process.sole[:transaction_id]
+    assert_equal 2, entries.count
+    assert_equal 8, entry("abc_in").amount
+  end
+
+  test "either leg can be restored when the principal rounds to zero" do
+    quote = @security.prices.create!(date: @date, currency: "EUR", price: 4000)
+    store([ row("tiny", "sell", sent: [ "ETH", "0.00000001" ], received: [ "USDC", "0.00004" ],
+      fees: [ "USDC", "0.000001" ]) ])
+    assert_empty process
+    quote.update!(price: 5000)
+    %w[tiny_out tiny_in].each do |id|
+      entry(id).destroy!
+      assert_empty process
+      assert_empty metadata["unposted"]
+      assert_equal [ "Sell", BigDecimal("-0.00000001"), 4000, 0, 0, "EUR" ], trade_entry("tiny_out")
+      assert_equal [ "Buy", BigDecimal("0.000039"), 1, 0, 0, "EUR" ], trade_entry("tiny_in")
+    end
+  end
+
+  test "repeated fills share daily quotes and FX including misses only within a sync" do
+    store(10.times.map do |i|
+      row("swap#{i}", "sell", sent: [ "ETH", (i + 1).to_s ], received: [ "USDC", "30" ])
+    end)
+    logs = DebugLogEntry.where(family: @item.family, provider_key: "bitvavo")
+    assert_queries_match(/FROM "security_prices"/, count: 1) { assert_empty process }
+    assert_equal 10, logs.where(message: "Missing Bitvavo conversion value").sole.metadata["count"]
+
+    @security.prices.create!(date: @date, currency: "USD", price: 20)
+    ExchangeRate.expects(:find_or_fetch_rate).with(from: "USD", to: "EUR", date: @date).returns(nil, OpenStruct.new(rate: BigDecimal("0.6"))).twice
+    assert_queries_match(/FROM "security_prices"/, count: 1) { assert_empty process }
+    assert_equal 1, logs.where(message: "Missing Bitvavo activity exchange rate").count
+    assert_equal({ "sell" => 10 }, metadata["unposted"])
+    assert_empty entries
+
+    assert_empty process
+    assert_empty metadata["unposted"]
+    assert_equal 20, entries.count
+    assert_equal 12, entry("swap0_in").amount
+    assert_equal 120, entry("swap9_in").amount
+  end
+
+  test "USDC quotes use dated sent-coin prices and FX, retrying both legs together" do
+    @item.family.update!(currency: "USD")
+    swap = row("swap", "sell", sent: [ "ETH", "2" ], received: [ "USDC", "30" ], price: "15")
+      .merge("priceCurrency" => "USDC", "address" => "private")
+    store([ swap ])
+    snapshot("0", "1")
+    quote = @security.prices.create!(date: @date, currency: "USD", price: 20, provisional: true)
+    Security.any_instance.expects(:import_provider_prices).with(start_date: @date, end_date: @date).times(3)
+    assert_empty process
+    assert_empty entries
+    assert_equal({ "sell" => 1 }, metadata["unposted"])
+    quote.update!(provisional: false)
+    ExchangeRate.expects(:find_or_fetch_rate).with(from: "USD", to: "EUR", date: @date).returns(nil, OpenStruct.new(rate: BigDecimal("0.6"))).twice
+    assert_empty process
+    assert_empty entries
+    assert_empty process
+    assert_empty metadata["unposted"]
+    assert_equal [ "Sell", -2, 12, -24, 0, "EUR" ], trade_entry("swap_out")
+    assert_equal [ "Buy", 30, BigDecimal("0.8"), 24, 0, "EUR" ], trade_entry("swap_in")
+    assert_equal 0, entries.sum(:amount)
+    entries.each do |e|
+      extra = e.entryable.extra.fetch("bitvavo")
+      assert_equal %w[swap USDC 15], extra.values_at("transaction_id", "price_currency", "price_amount")
+      refute extra.key?("address")
+    end
+    entry("swap_in").update!(name: "My purchase", user_modified: true)
+    original = entries.order(:external_id).map { |e| [ e.attributes, e.entryable.attributes ] }
+    quote.update!(price: 50)
+    assert_empty process
+    assert_equal original, entries.order(:external_id).map { |e| [ e.attributes, e.entryable.attributes ] }
+  end
+
+  test "native fees reduce only the paying leg and preserve the gross EUR value for lots and proceeds" do
+    store([
+      row("a", "convert_buy", sent: [ "USDC", "10" ], received: [ "ETH", "2" ], price: "4", fees: [ "USDC", "0.1" ]),
+      row("b", "convert_sell", sent: [ "ETH", "1" ], received: [ "USDC", "5" ], price: "4", fees: [ "USDC", "0.1" ])
+    ])
+    2.times { assert_empty process }
+    assert_equal 4, entries.count
+    assert_equal [ "Sell", BigDecimal("-10.1"), BigDecimal("0.8"), -8, BigDecimal("0.08"), "EUR" ], trade_entry("a_out")
+    assert_equal [ "Buy", 2, 4, 8, 0, "EUR" ], trade_entry("a_in")
+    assert_equal [ "Sell", -1, 4, -4, 0, "EUR" ], trade_entry("b_out")
+    assert_equal [ "Buy", BigDecimal("4.9"), BigDecimal("0.8"), 4, BigDecimal("0.08"), "EUR" ], trade_entry("b_in")
+    assert_equal 0, entries.sum(:amount)
+  end
+
+  test "a failed acquisition rolls back its sale and a third-coin fee stays unposted" do
+    store([
+      row("bad", "convert_buy", sent: [ "SOL", "2" ], received: [ "ETH", "1" ], price: "4", fees: [ "ETH", "1" ]),
+      row("third", "buy", sent: [ "SOL", "2" ], received: [ "ETH", "1" ], price: "4", fees: [ "BTC", "0.1" ]),
+      row("later", "deposit", received: [ "EUR", "2" ])
+    ])
+    assert_equal "bad", process.sole[:transaction_id]
+    assert_equal [ "bitvavo_later" ], entries.pluck(:external_id)
+    assert_equal({ "buy" => 1 }, metadata["unposted"])
+  end
+
+  test "EUR-routed convert rows keep their own ids and net to just the explicit fee" do
+    store([
+      row("from", "convert_sell", sent: [ "ETH", "2" ], received: [ "EUR", "12" ], price: "6"),
+      row("to", "convert_buy", sent: [ "EUR", "12" ], received: [ "SOL", "3" ], price: "4", fees: [ "EUR", "0.12" ])
+    ])
+    2.times { assert_empty process }
+    assert_equal [ "Sell", -2, 6, -12, 0, "EUR" ], trade_entry("from")
+    assert_equal [ "Buy", 3, 4, BigDecimal("12.12"), BigDecimal("0.12"), "EUR" ], trade_entry("to")
+    assert_equal BigDecimal("0.12"), entries.sum(:amount)
+  end
+
+  test "counts never-posted and unexpected shapes and records only changing diagnostics" do
     activity = %w[margin_loan_borrow internal_transfer withdrawal convert_buy].map do |type|
       row(type, type, received: [ "ETH", "1" ])
     end
     activity << row("unknown", "surprise", sent: [ "ETH", "1" ])
-    activity << row("swap", "convert_sell", sent: [ "ETH", "1" ], received: [ "SOL", "3" ])
+    activity << row("same", "convert_sell", sent: [ "SOL", "1" ], received: [ "SOL", "4" ])
     activity << row("third-fee", "buy", sent: [ "EUR", "1" ], received: [ "ETH", "1" ], fees: [ "BTC", "0.001" ])
     activity << row("posted", "new_swap", sent: [ "EUR", "5" ], received: [ "ETH", "1" ])
     store(activity)

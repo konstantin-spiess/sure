@@ -12,6 +12,9 @@ class BitvavoAccount::ActivityProcessor
     @unposted = Hash.new(0)
     @replayed = Hash.new(0.to_d)
     @securities = {}
+    @quotes = {}
+    @rates = {}
+    @missing_conversion_values = Hash.new(0)
     @metadata = bitvavo_account.extra.to_h.fetch("bitvavo", {})
     @unknown_types = Array(@metadata["unknown_types"]).to_set
   end
@@ -49,11 +52,11 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def bookable_rows(rows)
-      # Reserve ordinary ids before assigning generated fees,
+      # Reserve ordinary ids before assigning generated legs or fees,
       # regardless of execution order.
       ordinary_ids = Set.new
       rows.each do |row|
-        ordinary_ids << row.external_id if row.action && row.id.end_with?("_fee")
+        ordinary_ids << row.external_id if row.action && !row.conversion? && row.id.end_with?("_in", "_out", "_fee")
       end
       rows.select do |row|
         replay(row)
@@ -71,12 +74,17 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def external_id_conflict?(row, ordinary_ids)
-      owner = @existing[row.external_id]&.transaction_id
-      return true if owner && owner != row.id
-      return false unless row.fee_id
+      unless row.conversion?
+        owner = @existing[row.external_id]&.transaction_id
+        return true if owner && owner != row.id
+        return false unless row.fee_id
+      end
 
-      existing = @existing[row.fee_id]
-      existing ? existing.transaction_id != row.id : ordinary_ids.include?(row.fee_id)
+      generated_ids = row.conversion? ? row.trade_ids : [ row.fee_id ]
+      generated_ids.any? do |id|
+        existing = @existing[id]
+        existing ? existing.transaction_id != row.id : ordinary_ids.include?(id)
+      end
     end
 
     # History arrives in execution order, but Sure replays same-day trades
@@ -89,10 +97,10 @@ class BitvavoAccount::ActivityProcessor
       rows.select(&:trade?).chunk(&:date).each do |date, trades|
         previous = nil
         pending = []
-        trades.each do |row|
-          existing = @existing[row.external_id]
+        trades.flat_map(&:trade_ids).each do |id|
+          existing = @existing[id]
           unless existing
-            pending << row.external_id
+            pending << id
             next
           end
           next unless existing.date == date
@@ -120,17 +128,25 @@ class BitvavoAccount::ActivityProcessor
     def warm_prices(rows)
       spans = {}
       rows.each do |row|
-        next unless row.coin_movement?
-        existing = @existing[row.external_id]
-        next if existing && !existing.price_missing
+        symbol = price_symbol(row)
+        next unless symbol
 
-        first, last = spans.fetch(row.symbol, [ row.date, row.date ])
-        spans[row.symbol] = [ [ first, row.date ].min, [ last, row.date ].max ]
+        first, last = spans.fetch(symbol, [ row.date, row.date ])
+        spans[symbol] = [ [ first, row.date ].min, [ last, row.date ].max ]
       end
       spans.each do |symbol, (first, last)|
         security(symbol).import_provider_prices(start_date: first, end_date: last)
       rescue StandardError => e
         capture("Could not warm Bitvavo activity prices", symbol: symbol, error_class: e.class.name)
+      end
+    end
+
+    def price_symbol(row)
+      if row.conversion?
+        row.sent unless row.conversion_value_eur || row.trade_ids.any? { |id| @existing.key?(id) }
+      elsif row.coin_movement?
+        existing = @existing[row.external_id]
+        row.symbol unless existing && !existing.price_missing
       end
     end
 
@@ -154,14 +170,24 @@ class BitvavoAccount::ActivityProcessor
 
     def book(row)
       id = row.external_id
-      if (existing = @existing[id])
+      if row.conversion?
+        return if row.trade_ids.all? { |leg| @existing.key?(leg) }
+        value = conversion_value(row)
+        unless value&.positive?
+          @unposted[row.type] += 1
+          @missing_conversion_values[[ row.sent, row.date ]] += 1
+          return
+        end
+      elsif (existing = @existing[id])
         heal_price(id) if existing.price_missing
         book_fee(row)
         return
       end
 
       Entry.transaction(requires_new: true) do
-        if row.swap?
+        if row.conversion?
+          book_conversion(row, value)
+        elsif row.swap?
           book_swap(row, id)
         elsif row.coin_movement?
           book_coin_movement(row, id)
@@ -175,12 +201,56 @@ class BitvavoAccount::ActivityProcessor
       end
     end
 
+    def conversion_value(row)
+      # If a single leg survived, restore its counterpart at the same value
+      # even if the historical quote has since changed.
+      if (id = row.trade_ids.find { |leg| @existing.key?(leg) })
+        entry = @account.entries.find_by!(source: "bitvavo", external_id: id)
+        return unless entry.trade? && entry.currency == "EUR" && entry.date == row.date
+        purchase = id == row.trade_ids.last
+        principal = purchase ? entry.amount : -entry.amount + (row.fee_currency == "EUR" ? entry.entryable.fee : 0)
+        return principal unless principal.zero?
+
+        # A tiny fill can retain its unit price even when cash rounds to zero.
+        value = entry.entryable.price * (purchase ? row.received_amount : row.sent_amount)
+        return value if value.round(4).zero?
+        return
+      end
+
+      value = row.conversion_value_eur
+      return value if value
+
+      quote = historical_quote(security(row.sent), row.date)
+      convert_price(quote.price * row.sent_amount, quote.currency, "EUR", row.date) if quote
+    end
+
+    def book_conversion(row, value)
+      out_id, in_id = row.trade_ids
+      sell_price = value / row.sent_amount
+      buy_price = value / row.received_amount
+      # Round the common principal and the cash fee independently at storage
+      # precision so the two entries always net to exactly the recorded fee.
+      principal = value.round(4)
+      cash_fee = row.fee_in("EUR").round(4)
+      if row.fee_currency && row.fee_currency != "EUR"
+        capture("Assumed separate Bitvavo trade fee", transaction_id: row.id, type: row.type)
+      end
+
+      unless @existing.key?(out_id)
+        create_trade(row, out_id, action: :sell, symbol: row.sent,
+          price: sell_price, amount: -principal + cash_fee, currency: "EUR", fee: cash_fee + row.fee_in(row.sent) * sell_price)
+      end
+      unless @existing.key?(in_id)
+        create_trade(row, in_id, action: :buy, symbol: row.received,
+          price: buy_price, amount: principal, currency: "EUR", fee: row.fee_in(row.received) * buy_price)
+      end
+    end
+
     def book_swap(row, id)
       if row.fee_treatment == :assumed || row.fee_currency == row.symbol
         capture("Assumed separate Bitvavo trade fee", transaction_id: row.id, type: row.type)
       end
-      create_trade(row, id, label: row.action.to_s.capitalize, quantity: row.net_quantity,
-        price: row.unit_price, amount: row.trade_amount, currency: "EUR", fee: row.trade_fee_eur)
+      create_trade(row, id, price: row.unit_price, amount: row.trade_amount, currency: "EUR", fee: row.trade_fee_eur)
     end
 
     def book_cash_movement(row, id)
@@ -212,16 +282,16 @@ class BitvavoAccount::ActivityProcessor
         capture("Missing historical Bitvavo activity price", transaction_id: row.id, symbol: row.symbol) unless quote
       end
       label = %i[staking_reward credit].include?(row.action) ? "Dividend" : Trade::TRANSFER_LABEL
-      create_trade(row, id, label: label, quantity: row.net_quantity, price: price,
+      create_trade(row, id, label: label, price: price,
         amount: 0, currency: currency, extra: extra)
     end
 
-    def create_trade(row, id, label:, quantity:, price:, amount:, currency:, fee: 0, extra: row.entry_extra)
-      raise ArgumentError, "Fee consumes Bitvavo acquisition" if row.quantity.positive? && !quantity.positive?
-
-      trade = Trade.new(security: security(row.symbol), qty: quantity, price: price, fee: fee, currency: currency,
+    def create_trade(row, id, price:, amount:, currency:, fee: 0, extra: row.entry_extra,
+                     action: row.action, symbol: row.symbol, label: action.to_s.capitalize)
+      quantity = row.net_quantity(symbol)
+      trade = Trade.new(security: security(symbol), qty: quantity, price: price, fee: fee, currency: currency,
         investment_activity_label: label, extra: extra)
-      create_entry(row, id, amount: amount, currency: currency, name: name(row.action, quantity, row.symbol), entryable: trade)
+      create_entry(row, id, amount: amount, currency: currency, name: name(action, quantity, symbol), entryable: trade)
     end
 
     def create_entry(row, id, **attributes)
@@ -237,7 +307,10 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def historical_quote(security, date)
-      security.prices.where("price > 0").find_by(date: date, carried_forward: false, provisional: false)
+      key = [ security.id, date ]
+      @quotes.fetch(key) do
+        @quotes[key] = security.prices.where("price > 0").find_by(date: date, carried_forward: false, provisional: false)
+      end
     end
 
     def spot_price(symbol, currency)
@@ -252,7 +325,15 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def convert_price(price, from, to, date)
-      Money.new(price, from).exchange_to(to, date: date).amount
+      return price if from == to
+
+      key = [ from, to, date ]
+      rate = @rates.fetch(key) { @rates[key] = exchange_rate(from, to, date) }
+      price * rate if rate
+    end
+
+    def exchange_rate(from, to, date)
+      Money.new(1, from).exchange_to(to, date: date).amount
     rescue Money::ConversionError => error
       capture("Missing Bitvavo activity exchange rate", from_currency: from, to_currency: to,
         date: date.iso8601, error_class: error.class.name)
@@ -297,6 +378,9 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def save_diagnostics
+      @missing_conversion_values.each do |(symbol, date), count|
+        capture("Missing Bitvavo conversion value", symbol: symbol, date: date.iso8601, count: count)
+      end
       mismatches = begin
         history_mismatches
       rescue KeyError, TypeError, ArgumentError => error
