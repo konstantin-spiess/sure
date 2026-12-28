@@ -249,6 +249,7 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     2.times { assert_empty process }
     assert_equal [ "bitvavo_zero-fee" ], entries.pluck(:external_id)
     assert_equal({ "staking" => 1, "fixed_staking" => 1 }, metadata["unposted"])
+    assert_equal [ I18n.t("bitvavo_items.bitvavo_item.unposted_warning", count: 2) ], @provider_account.warning_messages
     logs = DebugLogEntry.where(account_provider: @provider_account.account_provider, message: "Unposted Bitvavo activity")
     assert_equal %w[fixed_staking staking], logs.map { |log| log.metadata.fetch("type") }.sort
   end
@@ -317,10 +318,12 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     types = %w[rebate affiliate distribution campaign_example new_bonus]
     credits = types.map { |type| row(type, type, received: [ "ETH", "1" ], date: Date.yesterday) }
     @provider_account.update!(extra: { "bitvavo" => { "unposted" => types.index_with(1) } })
+    assert_equal [ I18n.t("bitvavo_items.bitvavo_item.unposted_warning", count: types.size) ], @provider_account.warning_messages
     snapshot("0", "5")
     store(credits)
     assert_empty process
     assert_empty metadata["unposted"]
+    assert_empty @provider_account.warning_messages
     assert_equal %w[campaign_example new_bonus], metadata["unknown_types"].sort
 
     snapshot("0", "6")
