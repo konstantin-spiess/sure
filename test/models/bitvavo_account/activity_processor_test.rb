@@ -465,6 +465,38 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     end
   end
 
+  test "restoring a conversion keeps the original unit prices when cash rounded up" do
+    store([ row("small", "sell", sent: [ "ETH", "0.00000001" ], received: [ "USDC", "0.00006" ], price: "6000") ])
+    assert_empty process
+    %w[small_in small_out].each do |id|
+      entry(id).destroy!
+      assert_empty process
+      assert_equal 1, entry("small_in").entryable.price
+      assert_equal 6000, entry("small_out").entryable.price
+      assert_equal BigDecimal("0.0001"), entry("small_in").amount
+      assert_equal 0, entries.sum(:amount)
+    end
+  end
+
+  test "a conversion awaiting a daily price warns even when the replay matches the snapshot" do
+    @provider_account.update!(raw_payload: { "cash_eur" => "0", "assets" => [ { "symbol" => "USDC", "total" => "30" } ] })
+    store([
+      row("funding", "deposit", received: [ "ETH", "2" ]),
+      row("swap", "sell", sent: [ "ETH", "2" ], received: [ "USDC", "30" ])
+    ])
+
+    assert_empty process
+    assert_empty metadata["history_mismatches"]
+    assert_equal [ "bitvavo_funding" ], entries.pluck(:external_id)
+    assert_equal [ I18n.t("bitvavo_items.bitvavo_item.unposted_warning", count: 1) ], @provider_account.warning_messages
+
+    @security.prices.create!(date: @date, currency: "EUR", price: 15)
+    assert_empty process
+    assert_empty metadata["unposted"]
+    assert_empty @provider_account.warning_messages
+    assert_equal %w[bitvavo_funding bitvavo_swap_in bitvavo_swap_out], entries.pluck(:external_id).sort
+  end
+
   test "repeated fills share daily quotes and FX including misses only within a sync" do
     store(10.times.map do |i|
       row("swap#{i}", "sell", sent: [ "ETH", (i + 1).to_s ], received: [ "USDC", "30" ])

@@ -209,12 +209,11 @@ class BitvavoAccount::ActivityProcessor
         return unless entry.trade? && entry.currency == "EUR" && entry.date == row.date
         purchase = id == row.trade_ids.last
         principal = purchase ? entry.amount : -entry.amount + (row.fee_currency == "EUR" ? entry.entryable.fee : 0)
-        return principal unless principal.zero?
-
-        # A tiny fill can retain its unit price even when cash rounds to zero.
-        value = entry.entryable.price * (purchase ? row.received_amount : row.sent_amount)
-        return value if value.round(4).zero?
-        return
+        # Cash has four decimal places, prices have ten. Recover the finer
+        # value only when it reproduces the surviving cash entry exactly.
+        value = entry.entryable.price.to_d * (purchase ? row.received_amount : row.sent_amount)
+        return value if value.positive? && value.round(4) == principal
+        return principal
       end
 
       value = row.conversion_value_eur
