@@ -33,6 +33,8 @@ class Provider::Bitvavo
   class RateLimitError < Error; end
   class ApiError < Error; end
 
+  CREDENTIAL_ERRORS = [ AuthenticationError, PermissionError, IpNotAllowedError ].freeze
+
   # Bitvavo's errorCode values that callers handle differently from a plain
   # failure. Every other code, including the 2xx-range invalid-parameter
   # errors, is an ApiError.

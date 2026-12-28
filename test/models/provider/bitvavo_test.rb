@@ -131,6 +131,8 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
       error = assert_raises(error_class, "errorCode #{code}") { @provider.balance }
 
       assert_instance_of error_class, error, "errorCode #{code}"
+      assert_equal [ 300, 301, 305, 306, 307, 308, 309, 311 ].include?(code),
+                   Provider::Bitvavo::CREDENTIAL_ERRORS.include?(error.class), "credential action for #{code}"
       assert_equal code, error.error_code
       assert_equal status, error.http_status
       assert_equal "Bitvavo API error #{code}: Error text #{code}.", error.message
