@@ -3,15 +3,26 @@
 # Infer direction from the legs. Bitvavo's API example labels a purchase in EUR as a sell.
 class BitvavoAccount::HistoryRow
   NEVER_POSTED = %w[loan manually_assigned manually_assigned_bitvavo transfer internal_transfer].freeze
-  CREDIT_TYPES = %w[staking fixed_staking withdrawal_cancelled external_transferred_funds rebate affiliate distribution].freeze
-  CORE_TYPES = %w[buy sell deposit withdrawal convert_buy convert_sell].freeze
+  DEPOSIT_TYPES = %w[deposit withdrawal_cancelled external_transferred_funds].freeze
+  REWARD_TYPES = %w[staking fixed_staking].freeze
+  CREDIT_TYPES = %w[rebate affiliate distribution].freeze
+  KNOWN_TYPES = (%w[buy sell withdrawal convert_buy convert_sell] + DEPOSIT_TYPES + REWARD_TYPES + CREDIT_TYPES).freeze
   METADATA_FIELDS = %w[transactionId type executedAt sentAmount sentCurrency receivedAmount receivedCurrency
                        feesAmount feesCurrency priceAmount priceCurrency].freeze
 
-  attr_reader :raw, :type, :date, :sent, :received, :fee_currency, :fee, :sent_amount, :received_amount, :price
+  attr_reader :raw, :type, :date, :sent, :received, :fee_currency, :fee, :sent_amount, :received_amount, :price, :action
 
   def self.never_posted_type?(type)
     NEVER_POSTED.include?(type) || type.start_with?("margin_loan_")
+  end
+
+  # Ticker selection can skip a malformed row. The activity processor reports
+  # the failure when it processes the stored history.
+  def self.parse(raw)
+    new(raw)
+  rescue StandardError => error
+    yield error if block_given?
+    nil
   end
 
   def initialize(raw)
@@ -26,6 +37,7 @@ class BitvavoAccount::HistoryRow
 
     @date = Time.iso8601(raw.fetch("executedAt")).in_time_zone.to_date
     @price = Provider::Bitvavo.parse_decimal(raw["priceAmount"])
+    @action = classify
   end
 
   def id
@@ -40,14 +52,8 @@ class BitvavoAccount::HistoryRow
     "#{external_id}_fee" if fee_currency == "EUR" && !swap?
   end
 
-  def action
-    # A fee in a third asset would need another coin entry to represent its units.
-    return if fee_currency && ![ "EUR", sent, received ].include?(fee_currency)
-    return if never_posted? || type.start_with?("campaign_") || CREDIT_TYPES.include?(type)
-    return :buy if sent == "EUR" && received && received != "EUR"
-    return :sell if received == "EUR" && sent && sent != "EUR"
-    return :deposit if type == "deposit" && received && !sent
-    :withdrawal if type == "withdrawal" && sent && !received
+  def known_type?
+    KNOWN_TYPES.include?(type)
   end
 
   def swap?
@@ -55,14 +61,20 @@ class BitvavoAccount::HistoryRow
   end
 
   def symbol
-    case action
-    when :buy, :deposit then received
-    when :sell, :withdrawal then sent
-    end
+    return unless action
+    outgoing? ? sent : received
   end
 
   def quantity
-    %i[buy deposit].include?(action) ? received_amount : -sent_amount
+    outgoing? ? -sent_amount : received_amount
+  end
+
+  def trade?
+    action && symbol != "EUR"
+  end
+
+  def coin_movement?
+    trade? && !swap?
   end
 
   def net_quantity
@@ -113,6 +125,23 @@ class BitvavoAccount::HistoryRow
   end
 
   private
+    def classify
+      # A fee in a third asset would need another coin entry to represent its units.
+      return if fee_currency && ![ "EUR", sent, received ].include?(fee_currency)
+      return :buy if sent == "EUR" && received && received != "EUR"
+      return :sell if received == "EUR" && sent && sent != "EUR"
+      return :withdrawal if type == "withdrawal" && sent && !received
+      return unless received && !sent
+
+      return :deposit if DEPOSIT_TYPES.include?(type)
+      return :staking_reward if REWARD_TYPES.include?(type) && received != "EUR" && fee.zero?
+      :credit if CREDIT_TYPES.include?(type) || !known_type?
+    end
+
+    def outgoing?
+      %i[sell withdrawal].include?(action)
+    end
+
     def never_posted?
       self.class.never_posted_type?(type)
     end

@@ -135,6 +135,20 @@ class BitvavoItem::SyncerTest < ActiveSupport::TestCase
     assert_not @sync.reload.failed?
   end
 
+  test "counts a newly imported trade even when its entry sorts before an older import" do
+    link_account
+    @item.stubs(:import_latest_bitvavo_data)
+    @item.stubs(:process_accounts).returns([])
+    @item.stubs(:schedule_account_syncs).returns([])
+    trade = Trade.new(security: BitvavoAccount::SecurityResolver.resolve("ETH"), qty: 1, price: 12, currency: "EUR")
+    @account.entries.create!(source: "bitvavo", external_id: "bitvavo_reward", date: Date.yesterday,
+      created_at: 1.hour.ago, amount: 0, currency: "EUR", name: "Staking reward 1 ETH", entryable: trade)
+
+    perform
+
+    assert_equal 1, @sync.reload.sync_stats["trades_imported"]
+  end
+
   test "a processing failure fails the sync before any balance sync is scheduled" do
     link_account
     @item.expects(:import_latest_bitvavo_data).returns(success: true)

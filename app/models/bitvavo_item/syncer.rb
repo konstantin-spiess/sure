@@ -74,7 +74,11 @@ class BitvavoItem::Syncer
     account_ids = linked.map { |bitvavo_account| bitvavo_account.current_account&.id }.compact
     if account_ids.any?
       collect_transaction_stats(sync, account_ids: account_ids, source: "bitvavo")
-      collect_trades_stats(sync, account_ids: account_ids, source: "bitvavo")
+      # Backfilled entries sort among earlier imports. The Trade retains
+      # the actual import time even when its Entry has an earlier timestamp.
+      imported = Trade.with_entry.where(entries: { account_id: account_ids, source: "bitvavo" },
+        created_at: sync.created_at..Time.current).count
+      merge_sync_stats(sync, "trades_imported" => imported)
     end
   rescue *Provider::Bitvavo::CREDENTIAL_ERRORS => e
     bitvavo_item.update!(status: :requires_update)

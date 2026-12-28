@@ -32,7 +32,7 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     assert_empty process
     assert_equal %w[a b c d e f g g_fee h h_fee].map { |id| "bitvavo_#{id}" }, entries.order(:created_at).pluck(:external_id)
     assert_equal BigDecimal("27.2"), -entries.sum(:amount)
-    assert_equal BigDecimal("0.9"), Trade.where(id: entries.where(entryable_type: "Trade").select(:entryable_id)).sum(:qty)
+    assert_equal BigDecimal("0.9"), total_trade_quantity
     assert_empty metadata["history_mismatches"]
     assert_empty metadata["unposted"]
     assert_equal [ "funds_movement", "Contribution", -20 ], cash_entry("a")
@@ -119,8 +119,237 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     assert b.entryable.extra.dig("bitvavo", "price_missing")
   end
 
+  test "locking and releasing principal change no entries and only the fixed reward adds units" do
+    funding = row("cash", "deposit", received: [ "EUR", "30" ], date: 3.days.ago.to_date)
+    buy = row("buy", "buy", sent: [ "EUR", "20" ], received: [ "ETH", "1" ], date: 2.days.ago.to_date)
+    reward = row("reward", "fixed_staking", received: [ "ETH", "0.025" ], date: Date.yesterday)
+    @security.prices.create!(date: Date.yesterday, currency: "EUR", price: 24)
+    provider = mock
+    provider.stubs(:ticker_prices).returns([ { "market" => "ETH-EUR", "price" => "40" } ])
+    @item.stubs(:bitvavo_provider).returns(provider)
+
+    [ [ "1", [] ], [ "0.4", [ { "symbol" => "ETH", "amount" => "0.6" } ] ], [ "1", [] ] ].each do |available, locked|
+      sync_stake(provider, available, locked, [ buy, funding ])
+      assert_equal 1, @account.holdings.sole.qty
+      assert_equal 50, @account.reload.balance
+      assert_equal 10, @account.cash_balance
+      assert_equal %w[bitvavo_buy bitvavo_cash], entries.order(:external_id).pluck(:external_id)
+    end
+
+    2.times { sync_stake(provider, "1.025", [], [ reward, buy, funding ]) }
+    assert_equal 3, entries.count
+    assert_equal BigDecimal("1.025"), @account.holdings.sole.qty
+    assert_equal 51, @account.reload.balance
+    assert_equal 10, @account.cash_balance
+    assert_equal [ "Dividend", BigDecimal("0.025"), 24, 0, 0, "EUR" ], trade_entry("reward")
+    assert_equal "Staking reward 0.025 ETH", entry("reward").name
+
+    Balance::Materializer.new(@account, strategy: :reverse).materialize_balances
+    assert_equal 24, HoldingLot.find_by!(source_entry_id: entry("reward").id).unit_cost
+    assert_equal [ 10, 10 ], @account.balances.where(date: 2.days.ago.to_date..Date.yesterday).pluck(:end_cash_balance)
+    totals = InvestmentStatement::Totals.new(@item.family, account_ids: [ @account.id ], date_range: Date.yesterday..Date.current).call
+    assert_equal 1, totals[:trades_count]
+    assert_equal [ 0, 0 ], totals.values_at(:dividends, :interest)
+  end
+
+  test "flexible rewards retain tiny quantities and recover a missing price in the family currency" do
+    @item.family.update!(currency: "USD")
+    store([ row("flex", "staking", received: [ "ETH", "0.000000001234567891" ]) ])
+    Security.any_instance.expects(:import_provider_prices).with(start_date: @date, end_date: @date).twice
+    assert_empty process
+    trade = entry("flex").entryable
+    assert_equal [ "Dividend", BigDecimal("0.000000001234567891"), 0, 0, 0, "USD" ], trade_entry("flex")
+    assert trade.extra.dig("bitvavo", "price_missing")
+
+    ExchangeRate.create!(from_currency: "EUR", to_currency: "USD", date: @date, rate: 2)
+    @security.prices.create!(date: @date, currency: "EUR", price: 17)
+    assert_empty process
+    assert_equal 1, entries.count
+    assert_equal 34, trade.reload.price
+    assert_equal "USD", trade.currency
+    refute trade.extra.fetch("bitvavo").key?("price_missing")
+  end
+
+  test "cancelled withdrawals restore each asset once and LiteBit funds arrive as deposits" do
+    @security.prices.create!(date: @date, currency: "EUR", price: 13)
+    snapshot("8", "3")
+    store([
+      row("cash", "external_transferred_funds", received: [ "EUR", "8" ]),
+      row("coin", "external_transferred_funds", received: [ "ETH", "3" ]),
+      row("cash-out", "withdrawal", sent: [ "EUR", "4" ]),
+      row("coin-out", "withdrawal", sent: [ "ETH", "1" ]),
+      row("cash-back", "withdrawal_cancelled", received: [ "EUR", "4" ]),
+      row("coin-back", "withdrawal_cancelled", received: [ "ETH", "1" ])
+    ])
+    2.times { assert_empty process }
+    assert_equal 6, entries.count
+    assert_equal [ "funds_movement", "Contribution", -8 ], cash_entry("cash")
+    assert_equal [ "funds_movement", "Contribution", -4 ], cash_entry("cash-back")
+    assert_equal [ "Transfer", 3, 13, 0, 0, "EUR" ], trade_entry("coin")
+    assert_equal [ "Transfer", 1, 13, 0, 0, "EUR" ], trade_entry("coin-back")
+    assert_empty metadata["unposted"]
+    assert_empty metadata["unknown_types"]
+    assert_empty metadata["history_mismatches"]
+  end
+
+  { "fifo" => 3, "average" => 5 }.each do |method, gain|
+    test "backfilled rewards precede same-day purchases and sales under #{method} cost" do
+      @account.update!(cost_basis_method: method)
+      date = Date.yesterday
+      @security.prices.create!(date: date, currency: "EUR", price: 12)
+      funding = row("cash", "deposit", received: [ "EUR", "8" ], date: date - 1)
+      reward = row("reward", "staking", received: [ "ETH", "1" ], date: date, hour: 9)
+      buy = row("buy", "buy", sent: [ "EUR", "8" ], received: [ "ETH", "1" ], date: date, hour: 10)
+      sale = row("sale", "sell", sent: [ "ETH", "1" ], received: [ "EUR", "15" ], date: date)
+      snapshot("15", "1")
+      @provider_account.update!(current_balance: 20)
+      store([ funding, buy, sale ])
+      assert_empty process
+      entry("buy").update!(name: "My purchase", user_modified: true)
+      original = entry("buy").attributes
+
+      store([ funding, reward, buy, sale ])
+      2.times do
+        result = BitvavoAccount::Processor.new(@provider_account.reload).process
+        assert result[:success], result.inspect
+      end
+      assert_equal original, entry("buy").attributes
+      assert_empty metadata["history_mismatches"]
+      Balance::Materializer.new(@account.reload, strategy: :reverse).materialize_balances
+      assert_equal gain, entry("sale").entryable.realized_gain_loss.value.amount
+      assert_equal %w[bitvavo_reward bitvavo_buy bitvavo_sale], entries.trades.chronological.pluck(:external_id)
+    end
+  end
+
+  test "multiple coin credits fit between two existing same-day trades" do
+    buy, sale = book_trades_with_gap(microseconds: 3)
+    store([ buy, row("reward", "fixed_staking", received: [ "ETH", "1" ], hour: 9),
+      row("bonus", "distribution", received: [ "ETH", "1" ], hour: 10), sale ])
+    2.times { assert_empty process }
+    assert_equal %w[bitvavo_buy bitvavo_reward bitvavo_bonus bitvavo_sale], entries.trades.chronological.pluck(:external_id)
+    assert_equal 4, entries.trades.distinct.count(:created_at)
+  end
+
+  test "a backfill with no room between trade timestamps reports the row and preserves existing entries" do
+    buy, sale = book_trades_with_gap(microseconds: 1)
+    original = entries.order(:created_at).map(&:attributes)
+    store([ buy, row("reward", "staking", received: [ "ETH", "1" ], hour: 9), sale ])
+    failure = process.sole
+    assert_equal "reward", failure[:transaction_id]
+    assert_equal "BitvavoAccount::ActivityProcessor::TradeOrderError", failure[:error_class]
+    assert_equal original, entries.order(:created_at).map(&:attributes)
+  end
+
+  test "positive fees on staking rewards are diagnosed without posting cash or coins" do
+    store([
+      row("cash-fee", "fixed_staking", received: [ "ETH", "1" ], fees: [ "EUR", "0.1" ]),
+      row("coin-fee", "staking", received: [ "ETH", "1" ], fees: [ "ETH", "0.1" ]),
+      row("zero-fee", "staking", received: [ "ETH", "1" ], fees: [ "EUR", "0" ])
+    ])
+    2.times { assert_empty process }
+    assert_equal [ "bitvavo_zero-fee" ], entries.pluck(:external_id)
+    assert_equal({ "staking" => 1, "fixed_staking" => 1 }, metadata["unposted"])
+    logs = DebugLogEntry.where(account_provider: @provider_account.account_provider, message: "Unposted Bitvavo activity")
+    assert_equal %w[fixed_staking staking], logs.map { |log| log.metadata.fetch("type") }.sort
+  end
+
+  test "a reward sold in full can still fall back to the Bitvavo ticker" do
+    provider = mock
+    provider.stubs(:balance).returns([ { "symbol" => "EUR", "available" => "7", "inOrder" => "0" } ])
+    provider.stubs(:staking_balance).returns([])
+    provider.stubs(:ticker_prices).returns([ { "market" => "ETH-EUR", "price" => "15" } ])
+    stub_history(provider, [
+      row("sale", "sell", sent: [ "ETH", "1" ], received: [ "EUR", "7" ], date: @date + 1),
+      row("reward", "staking", received: [ "ETH", "1" ])
+    ])
+    BitvavoItem::Importer.new(@item, bitvavo_provider: provider).import
+    @provider_account.reload
+    assert_empty process
+    assert_empty @provider_account.raw_payload["assets"]
+    assert_equal 7, @provider_account.current_balance
+    assert_equal [ "Dividend", 1, 15, 0, 0, "EUR" ], trade_entry("reward")
+    assert entry("reward").entryable.extra.dig("bitvavo", "price_missing")
+  end
+
+  test "rebates and bonuses reconcile as plain cash alongside purchases and both kinds of staking" do
+    @security.prices.create!(date: @date, currency: "EUR", price: 18)
+    history = [
+      row("fund", "deposit", received: [ "EUR", "40" ]),
+      row("buy", "buy", sent: [ "EUR", "16" ], received: [ "ETH", "1" ], price: "16", fees: [ "EUR", "0.05" ]),
+      row("flex", "staking", received: [ "ETH", "0.03" ]),
+      row("fixed", "fixed_staking", received: [ "ETH", "0.02" ]),
+      row("refund", "rebate", received: [ "EUR", "0.05" ]),
+      row("bonus", "campaign_new_user_incentive", received: [ "EUR", "3" ])
+    ]
+    snapshot("27", "1.05")
+    store(history)
+    2.times { assert_empty process }
+
+    assert_equal history.size, entries.count
+    assert_equal 27, -entries.sum(:amount)
+    assert_equal BigDecimal("1.05"), total_trade_quantity
+    assert_equal [ "standard", nil, BigDecimal("-0.05") ], cash_entry("refund")
+    assert_equal [ "standard", nil, -3 ], cash_entry("bonus")
+    assert_equal "campaign_new_user_incentive", entry("bonus").entryable.extra.dig("bitvavo", "type")
+    assert_equal [ "campaign_new_user_incentive" ], metadata["unknown_types"]
+    assert_empty metadata["history_mismatches"]
+    assert_empty metadata["unposted"]
+    totals = InvestmentStatement::Totals.new(@item.family, account_ids: [ @account.id ], date_range: @date..@date).call
+    assert_equal [ 40, 0, 0 ], totals.values_at(:contributions, :dividends, :interest)
+  end
+
+  test "other one-sided cash credits keep EUR in a non-EUR family" do
+    @item.family.update!(currency: "USD")
+    types = %w[affiliate distribution new_bonus]
+    snapshot("6", "0")
+    store(types.map { |type| row(type, type, received: [ "EUR", "2" ]) })
+    assert_empty process
+    types.each do |type|
+      assert_equal [ "standard", nil, -2 ], cash_entry(type)
+      assert_equal "EUR", entry(type).currency
+    end
+    assert_equal [ "new_bonus" ], metadata["unknown_types"]
+    assert_empty metadata["unposted"]
+  end
+
+  test "coin credits add priced dividend lots and diagnose each unfamiliar type only once" do
+    @security.prices.create!(date: Date.yesterday, currency: "EUR", price: 12)
+    types = %w[rebate affiliate distribution campaign_example new_bonus]
+    credits = types.map { |type| row(type, type, received: [ "ETH", "1" ], date: Date.yesterday) }
+    @provider_account.update!(extra: { "bitvavo" => { "unposted" => types.index_with(1) } })
+    snapshot("0", "5")
+    store(credits)
+    assert_empty process
+    assert_empty metadata["unposted"]
+    assert_equal %w[campaign_example new_bonus], metadata["unknown_types"].sort
+
+    snapshot("0", "6")
+    @provider_account.update!(current_balance: 30)
+    store(credits + [ row("more", "new_bonus", received: [ "ETH", "1" ], date: Date.yesterday) ])
+    result = BitvavoAccount::Processor.new(@provider_account).process
+    assert result[:success], result.inspect
+    assert_equal 6, entries.count
+    assert_empty metadata["history_mismatches"]
+    logs = DebugLogEntry.where(account_provider: @provider_account.account_provider, provider_key: "bitvavo",
+      message: "Booked unfamiliar Bitvavo activity by shape")
+    assert_equal %w[campaign_example new_bonus], logs.map { |log| log.metadata.fetch("type") }.sort
+    types.each do |type|
+      assert_equal [ "Dividend", 1, 12, 0, 0, "EUR" ], trade_entry(type)
+      assert_equal type, entry(type).entryable.extra.dig("bitvavo", "type")
+    end
+    Balance::Materializer.new(@account.reload, strategy: :reverse).materialize_balances
+    assert_equal 12, HoldingLot.find_by!(source_entry_id: entry("distribution").id).unit_cost
+  end
+
+  test "unpriced coin credits are dividends even at a zero fallback price" do
+    store([ row("bonus", "distribution", received: [ "ETH", "2" ]) ])
+    assert_empty process
+    assert_equal [ "Dividend", 2, 0, 0, 0, "EUR" ], trade_entry("bonus")
+    assert entry("bonus").entryable.extra.dig("bitvavo", "price_missing")
+  end
+
   test "counts never-posted, unexpected and deferred shapes and records only changing diagnostics" do
-    activity = %w[margin_loan_borrow internal_transfer staking fixed_staking withdrawal_cancelled rebate campaign_example].map do |type|
+    activity = %w[margin_loan_borrow internal_transfer withdrawal convert_buy].map do |type|
       row(type, type, received: [ "ETH", "1" ])
     end
     activity << row("unknown", "surprise", sent: [ "ETH", "1" ])
@@ -222,11 +451,10 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     provider.stubs(:balance).returns([])
     provider.stubs(:staking_balance).returns([])
     provider.stubs(:ticker_prices).returns([ { "market" => "ETH-EUR", "price" => "2000" } ])
-    provider.stubs(:account_history).returns({
-      "currentPage" => 1, "totalPages" => 1, "maxItems" => 100,
-      "items" => [ row("dep", "deposit", received: [ "ETH", "1" ]),
-        row("out", "withdrawal", sent: [ "ETH", "1" ], date: @date + 1) ]
-    })
+    stub_history(provider, [
+      row("dep", "deposit", received: [ "ETH", "1" ]),
+      row("out", "withdrawal", sent: [ "ETH", "1" ], date: @date + 1)
+    ])
     BitvavoItem::Importer.new(@item, bitvavo_provider: provider).import
     @provider_account.reload
     assert_empty process
@@ -306,6 +534,37 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
   end
 
   private
+    def book_trades_with_gap(microseconds:)
+      buy = row("buy", "buy", sent: [ "EUR", "8" ], received: [ "ETH", "1" ], hour: 8)
+      sale = row("sale", "sell", sent: [ "ETH", "1" ], received: [ "EUR", "15" ])
+      store([ buy, sale ])
+      assert_empty process
+      entry("sale").update_columns(created_at: entry("buy").created_at + Rational(microseconds, 1_000_000))
+      [ buy, sale ]
+    end
+
+    def total_trade_quantity
+      Trade.where(id: entries.trades.select(:entryable_id)).sum(:qty)
+    end
+
+    def stub_history(provider, history)
+      provider.stubs(:account_history).returns({ "currentPage" => 1, "totalPages" => 1, "maxItems" => 100, "items" => history })
+    end
+
+    def sync_stake(provider, available, locked, history)
+      provider.stubs(:balance).returns([
+        { "symbol" => "ETH", "available" => available, "inOrder" => "0" },
+        { "symbol" => "EUR", "available" => "10", "inOrder" => "0" }
+      ])
+      provider.stubs(:staking_balance).returns(locked)
+      stub_history(provider, history)
+      @item.import_latest_bitvavo_data
+      result = BitvavoAccount::Processor.new(@provider_account.reload).process
+      assert result[:success], result.inspect
+      assert_empty metadata["history_mismatches"]
+      assert_empty metadata["unposted"]
+    end
+
     def snapshot(cash, qty)
       assets = if qty == "0"
         []
@@ -316,8 +575,8 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
       @provider_account.update!(raw_payload: { "cash_eur" => cash, "assets" => assets })
     end
 
-    def row(id, type, received: nil, sent: nil, fees: nil, price: nil, date: @date)
-      result = { "transactionId" => id, "type" => type, "executedAt" => date.in_time_zone.noon.iso8601(3) }
+    def row(id, type, received: nil, sent: nil, fees: nil, price: nil, date: @date, hour: 12)
+      result = { "transactionId" => id, "type" => type, "executedAt" => date.in_time_zone.change(hour: hour).iso8601(3) }
       { "received" => received, "sent" => sent, "fees" => fees, "price" => (price && [ "EUR", price ]) }.compact.each do |leg, (currency, amount)|
         result["#{leg}Currency"] = currency
         result["#{leg}Amount"] = amount
