@@ -20,6 +20,7 @@ class BitvavoAccount < ApplicationRecord
   validates :name, :account_id, :account_type, :currency, presence: true
 
   scope :unlinked, -> { where.missing(:account_provider) }
+  scope :for_display, -> { select(:id, :bitvavo_item_id, :name, :currency, :current_balance, :extra).readonly }
 
   def current_account
     account

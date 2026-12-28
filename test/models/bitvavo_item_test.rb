@@ -46,10 +46,13 @@ class BitvavoItemTest < ActiveSupport::TestCase
     end
   end
 
-  test "preloaded cards need no extra queries for counts or warnings" do
+  test "cards preload counts and warnings without loading raw balances or history" do
     account = bitvavo_accounts(:one)
     account.ensure_account_provider!(accounts(:crypto))
-    item = BitvavoItem.includes(:accounts, bitvavo_accounts: :account).find(account.bitvavo_item_id)
+    item = nil
+    assert_no_queries_match(/"bitvavo_accounts"\.(\*|"raw_)/) do
+      item = @family.bitvavo_items.for_panel.find { |record| record.id == account.bitvavo_item_id }
+    end
     ids = item.accounts.map(&:id)
     assert_no_queries do
       assert_equal I18n.t("bitvavo_items.bitvavo_item.sync_status.all_synced", count: 1), item.sync_status_summary

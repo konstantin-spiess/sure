@@ -59,7 +59,7 @@ module BitvavoAccount::EurConverter
       DebugLogEntry.capture(
         category: "provider_sync_error",
         level: "error",
-        message: "EUR conversion to #{target} unavailable: #{error.message}",
+        message: "EUR conversion to #{target} unavailable",
         source: self.class.name,
         provider_key: "bitvavo",
         family: bitvavo_account.bitvavo_item&.family,

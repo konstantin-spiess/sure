@@ -34,7 +34,8 @@ class BitvavoItem::Importer
 
     cash_eur, assets = build_assets(balance_amounts, staking_amounts, tickers)
     total_eur = (cash_eur + assets.sum { |asset| asset[:value_eur] }).round(2)
-    capture_new_missing_prices(symbols_with(assets, "missing"))
+    capture_price_gaps(assets, "missing", "No Bitvavo ticker or stored price, excluded from the balance")
+    capture_price_gaps(assets, "stale", "Using stored prices for Bitvavo holdings")
     fetched_at = Time.current.iso8601
 
     bitvavo_account = nil
@@ -81,6 +82,9 @@ class BitvavoItem::Importer
     def fetch_staking_balance
       staking = bitvavo_provider.staking_balance
       [ staking, "fresh", parse_staking_balance(staking) ]
+    rescue *Provider::Bitvavo::CREDENTIAL_ERRORS
+      # Keep the entire last snapshot and surface the key or IP remedy.
+      raise
     rescue Provider::Bitvavo::Error, MalformedResponseError => e
       previous = existing_account&.raw_payload&.dig("staking_balance")
       unless previous.is_a?(Array)
@@ -271,21 +275,21 @@ class BitvavoItem::Importer
       account
     end
 
-    # Once per symbol that lost its price, not on every sync while it has none.
-    def capture_new_missing_prices(missing)
-      previously_missing = Array(existing_account&.extra.to_h.dig("bitvavo", "missing_prices"))
-      newly_missing = missing - previously_missing
-      return if newly_missing.empty?
+    # Only report a symbol when its price status changes.
+    def capture_price_gaps(assets, status, message)
+      previous = Array(existing_account&.extra.to_h.dig("bitvavo", "#{status}_prices"))
+      symbols = symbols_with(assets, status) - previous
+      return if symbols.empty?
 
       DebugLogEntry.capture(
         category: "provider_sync_error",
         level: "warn",
-        message: "No Bitvavo ticker or stored price for #{newly_missing.join(", ")}; left out of the balance",
+        message: message,
         source: self.class.name,
         provider_key: "bitvavo",
         family: bitvavo_item.family,
         account_provider: existing_account&.account_provider,
-        metadata: { bitvavo_item_id: bitvavo_item.id, bitvavo_account_id: existing_account&.id, symbols: newly_missing }
+        metadata: { bitvavo_item_id: bitvavo_item.id, bitvavo_account_id: existing_account&.id, symbols: symbols }
       )
     end
 

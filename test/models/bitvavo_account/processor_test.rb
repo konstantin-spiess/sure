@@ -75,6 +75,22 @@ class BitvavoAccount::ProcessorTest < ActiveSupport::TestCase
     assert_equal balance_before, @account.reload.balance
   end
 
+  test "rejects incomplete cash or total before replacing any positions" do
+    BitvavoAccount::HoldingsProcessor.any_instance.expects(:process).never
+    before = @account.reload.attributes.slice("balance", "cash_balance")
+    [ { "assets" => [] }, { "assets" => [], "cash_eur" => "NaN" } ].each do |payload|
+      @bitvavo_account.update!(raw_payload: payload)
+      assert_raises(BitvavoAccount::Processor::SnapshotUnavailableError) do
+        BitvavoAccount::Processor.new(@bitvavo_account).process
+      end
+    end
+    @bitvavo_account.update!(current_balance: nil, raw_payload: { "assets" => [], "cash_eur" => "0" })
+    assert_raises(BitvavoAccount::Processor::SnapshotUnavailableError) do
+      BitvavoAccount::Processor.new(@bitvavo_account).process
+    end
+    assert_equal before, @account.reload.attributes.slice(*before.keys)
+  end
+
   test "reports holding failures" do
     BitvavoAccount::HoldingsProcessor.any_instance.stubs(:process).returns(
       success: false, failures: [ { kind: "holding", symbol: "ETH", error: "boom" } ]

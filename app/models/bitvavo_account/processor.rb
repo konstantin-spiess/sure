@@ -17,12 +17,11 @@ class BitvavoAccount::Processor
   def process
     return unless account.present?
 
-    # Never written without a known snapshot: the balance would read as zero.
-    raise SnapshotUnavailableError, "Bitvavo balance snapshot has no assets array" unless snapshot_known?
+    cash_eur = snapshot_cash!
 
     holdings_result = BitvavoAccount::HoldingsProcessor.new(bitvavo_account).process
     failures = Array(holdings_result&.dig(:failures))
-    process_account!
+    process_account!(cash_eur)
 
     # The account was created, and anchored, before any of this existed.
     account.ensure_opening_anchor_precedes_entries
@@ -40,16 +39,27 @@ class BitvavoAccount::Processor
       bitvavo_account.bitvavo_item&.family&.currency
     end
 
-    def snapshot_known?
-      bitvavo_account.raw_payload&.dig("assets").is_a?(Array)
+    # Check the totals before an empty asset list can close positions.
+    def snapshot_cash!
+      snapshot = bitvavo_account.raw_payload
+      total = bitvavo_account.current_balance
+      unless snapshot.is_a?(Hash) && snapshot["assets"].is_a?(Array) && total&.finite? && !total.negative?
+        raise SnapshotUnavailableError, "Incomplete Bitvavo balance snapshot"
+      end
+
+      cash = Provider::Bitvavo.parse_decimal(snapshot["cash_eur"])
+      raise SnapshotUnavailableError, "Invalid Bitvavo cash balance" unless cash && !cash.negative?
+      cash
+    rescue Provider::Bitvavo::ApiError
+      raise SnapshotUnavailableError, "Invalid Bitvavo cash balance"
     end
 
     # Cash is written as well as the total, although the materializer derives
     # cash as total minus holdings either way.
-    def process_account!
+    def process_account!(cash_eur)
       today = Date.current
-      balance, stale, rate_date = convert_from_eur((bitvavo_account.current_balance || 0).to_d, date: today)
-      cash_balance, = convert_from_eur(BigDecimal(bitvavo_account.raw_payload["cash_eur"].presence || "0"), date: today)
+      balance, stale, rate_date = convert_from_eur(bitvavo_account.current_balance, date: today)
+      cash_balance, = convert_from_eur(cash_eur, date: today)
 
       account.update!(
         balance: balance,

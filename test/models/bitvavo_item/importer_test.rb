@@ -67,8 +67,9 @@ class BitvavoItem::ImporterTest < ActiveSupport::TestCase
     security.prices.create!(date: 2.days.ago.to_date, price: 10, currency: "USD")
     ExchangeRate.create!(from_currency: "USD", to_currency: "EUR", date: 2.days.ago.to_date, rate: 0.9)
     @provider.stubs(:balance).returns([ { "symbol" => "XYZ", "available" => "4", "inOrder" => "0" } ])
+    @provider.stubs(:ticker_prices).returns([ { "market" => "XYZ-EUR", "price" => "1,5" } ])
 
-    import
+    2.times { import }
 
     xyz = assets.first
     assert_equal "stale", xyz["price_status"]
@@ -76,6 +77,8 @@ class BitvavoItem::ImporterTest < ActiveSupport::TestCase
     assert_equal BigDecimal("9"), BigDecimal(xyz["price_eur"])
     assert_equal BigDecimal("36"), BigDecimal(xyz["value_eur"])
     assert_equal [ "XYZ" ], @item.bitvavo_accounts.first.extra.dig("bitvavo", "stale_prices")
+    log = DebugLogEntry.where(family: @family, provider_key: "bitvavo", message: "Using stored prices for Bitvavo holdings").sole
+    assert_equal [ "XYZ" ], log.metadata["symbols"]
   end
 
   test "marks a coin without a ticker or stored price as missing and leaves it out of the balance" do
@@ -197,9 +200,17 @@ class BitvavoItem::ImporterTest < ActiveSupport::TestCase
   end
 
   test "a failed staking balance request with nothing to carry forward writes nothing" do
-    @provider.stubs(:staking_balance).raises(Provider::Bitvavo::PermissionError, "Bitvavo API error 311")
+    @provider.stubs(:staking_balance).raises(Provider::Bitvavo::ApiError, "Service unavailable")
 
     assert_raises(BitvavoItem::Importer::StakingBalanceUnavailableError) { import }
+    assert_empty @item.bitvavo_accounts
+  end
+
+  test "staking access failures on first sync retain their actionable error" do
+    Provider::Bitvavo::CREDENTIAL_ERRORS.each do |error|
+      @provider.stubs(:staking_balance).raises(error)
+      assert_raises(error) { import }
+    end
     assert_empty @item.bitvavo_accounts
   end
 

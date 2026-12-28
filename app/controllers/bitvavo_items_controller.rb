@@ -19,7 +19,7 @@ class BitvavoItemsController < ApplicationController
       @bitvavo_item.sync_later
       redirect_to settings_providers_path, notice: t(".success"), status: :see_other
     else
-      render_provider_panel("bitvavo", alert: @bitvavo_item.errors.full_messages.join(", "))
+      render_bitvavo_panel(alert: @bitvavo_item.errors.full_messages.join(", "))
     end
   end
 
@@ -27,9 +27,9 @@ class BitvavoItemsController < ApplicationController
   # optionally new credentials).
   def update
     if @bitvavo_item.update(bitvavo_item_params)
-      render_provider_panel("bitvavo", notice: t(".success"))
+      render_bitvavo_panel(notice: t(".success"))
     else
-      render_provider_panel("bitvavo", alert: @bitvavo_item.errors.full_messages.join(", "))
+      render_bitvavo_panel(alert: @bitvavo_item.errors.full_messages.join(", "))
     end
   end
 
@@ -47,7 +47,7 @@ class BitvavoItemsController < ApplicationController
   # Queues a manual sync, unless one is already running.
   def sync
     @bitvavo_item.sync_later unless @bitvavo_item.syncing?
-    return render_provider_panel("bitvavo", notice: t("settings.providers.sync_provider_in_progress")) if provider_panel_form?
+    return render_bitvavo_panel(notice: t("settings.providers.sync_provider_in_progress")) if provider_panel_form?
 
     respond_to do |format|
       format.html { redirect_back_or_to settings_providers_path }
@@ -72,8 +72,7 @@ class BitvavoItemsController < ApplicationController
     redirect_to setup_accounts_bitvavo_item_path(bitvavo_item, return_to: safe_return_to_path), status: :see_other
   end
 
-  # Entry point for linking an already-existing manual account to a Bitvavo
-  # connection: resolves the connection and redirects into account setup.
+  # Resolve the selected connection before opening its account setup dialog.
   def link_accounts
     bitvavo_item = bitvavo_item_account_flow_context[:bitvavo_item]
     unless bitvavo_item
@@ -100,7 +99,7 @@ class BitvavoItemsController < ApplicationController
       return
     end
 
-    @available_bitvavo_accounts = @bitvavo_item.bitvavo_accounts.unlinked.order(:name)
+    @available_bitvavo_accounts = @bitvavo_item.bitvavo_accounts.unlinked.for_display.order(:name)
 
     render :select_existing_account, layout: false
   end
@@ -139,7 +138,7 @@ class BitvavoItemsController < ApplicationController
   # Renders the dialog listing this connection's not-yet-imported accounts
   # for the user to select from.
   def setup_accounts
-    @bitvavo_accounts = @bitvavo_item.bitvavo_accounts.unlinked.order(:name)
+    @bitvavo_accounts = @bitvavo_item.bitvavo_accounts.unlinked.for_display.order(:name)
   end
 
   def complete_account_setup
@@ -165,6 +164,11 @@ class BitvavoItemsController < ApplicationController
   end
 
   private
+    def render_bitvavo_panel(**messages)
+      @bitvavo_items = Current.family.bitvavo_items.for_panel if turbo_panel_request?
+      render_provider_panel("bitvavo", **messages)
+    end
+
     def set_writable_account
       @account = Current.family.accounts.find(params[:account_id])
       require_account_permission!(@account, :write, redirect_path: accounts_path)
@@ -175,7 +179,7 @@ class BitvavoItemsController < ApplicationController
       raise error unless constraint == "index_bitvavo_items_on_active_family_key"
 
       @bitvavo_item.errors.add(:api_key, :taken)
-      render_provider_panel("bitvavo", alert: @bitvavo_item.errors.full_messages.join(", "))
+      render_bitvavo_panel(alert: @bitvavo_item.errors.full_messages.join(", "))
     end
 
     # Loads the connection scoped to the current family, 404ing if it

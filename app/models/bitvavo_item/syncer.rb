@@ -12,12 +12,6 @@ class BitvavoItem::Syncer
 
   class ProcessingFailureError < StandardError; end
 
-  CREDENTIAL_ERRORS = [
-    Provider::Bitvavo::AuthenticationError,
-    Provider::Bitvavo::PermissionError,
-    Provider::Bitvavo::IpNotAllowedError
-  ].freeze
-
   # Localized, actionable texts for the sync error, most specific first.
   ERROR_MESSAGE_KEYS = {
     Provider::Bitvavo::AuthenticationError => "authentication",
@@ -42,6 +36,11 @@ class BitvavoItem::Syncer
       # Without credentials the item fails its own validation, so only the
       # status column is written.
       bitvavo_item.update_column(:status, "requires_update")
+      DebugLogEntry.capture(
+        category: "provider_sync_error", level: "warn", source: self.class.name,
+        message: "Missing Bitvavo credentials", provider_key: "bitvavo",
+        family: bitvavo_item.family, account_provider: account_provider, metadata: { bitvavo_item_id: bitvavo_item.id }
+      )
       mark_failed(sync, I18n.t("bitvavo_item.syncer.credentials_invalid"))
       return
     end
@@ -83,7 +82,7 @@ class BitvavoItem::Syncer
       collect_transaction_stats(sync, account_ids: account_ids, source: "bitvavo")
       collect_trades_stats(sync, account_ids: account_ids, source: "bitvavo")
     end
-  rescue *CREDENTIAL_ERRORS => e
+  rescue *Provider::Bitvavo::CREDENTIAL_ERRORS => e
     bitvavo_item.update!(status: :requires_update)
     fail_sync!(sync, e, level: "warn")
   rescue ProcessingFailureError => e

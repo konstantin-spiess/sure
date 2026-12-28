@@ -32,8 +32,19 @@ class BitvavoItem < ApplicationRecord
 
   before_validation :strip_credentials
 
+  # Preload the small account summaries first so the through association
+  # can reuse them without fetching every connection's encrypted history.
+  def self.for_cards
+    items = ordered.load
+    ActiveRecord::Associations::Preloader.new(
+      records: items, associations: :bitvavo_accounts, scope: BitvavoAccount.for_display
+    ).call
+    ActiveRecord::Associations::Preloader.new(records: items, associations: [ :accounts, { bitvavo_accounts: :account } ]).call
+    items
+  end
+
   def self.for_panel
-    items = active.ordered.includes(:bitvavo_accounts, :accounts).load
+    items = active.for_cards
     Current.latest_sync_by_syncable = Current.latest_sync_by_syncable.to_h.merge(Sync.latest_by_syncable(items))
     Current.syncing_by_syncable = Current.syncing_by_syncable.to_h.merge(Sync.syncing_by_syncable(items))
     items
@@ -56,14 +67,14 @@ class BitvavoItem < ApplicationRecord
       DebugLogEntry.capture(
         category: "provider_sync_error",
         level: "error",
-        message: "Failed to process Bitvavo account: #{e.message}",
+        message: "Failed to process Bitvavo account",
         source: self.class.name,
         provider_key: "bitvavo",
         family: family,
         account_provider: bitvavo_account.account_provider,
         metadata: { bitvavo_item_id: id, bitvavo_account_id: bitvavo_account.id, error_class: e.class.name }
       )
-      { bitvavo_account_id: bitvavo_account.id, success: false, error: e.message }
+      { bitvavo_account_id: bitvavo_account.id, success: false, error_class: e.class.name }
     end
   end
 
@@ -78,8 +89,7 @@ class BitvavoItem < ApplicationRecord
       )
       { account_id: account.id, success: true }
     rescue StandardError => e
-      Rails.logger.error "BitvavoItem #{id} - Failed to schedule sync for account #{account.id}: #{e.class}: #{e.message}"
-      { account_id: account.id, success: false, error: e.message }
+      { account_id: account.id, success: false, error_class: e.class.name }
     end
   end
 

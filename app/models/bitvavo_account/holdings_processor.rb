@@ -74,11 +74,12 @@ class BitvavoAccount::HoldingsProcessor
         raise SnapshotUnavailableError, "No security for Bitvavo symbol #{symbol.inspect}" unless security
 
         position = positions[security.id] ||= {
-          security: security, symbol: symbol, quantity: 0.to_d, value_eur: 0.to_d, unrounded_value_eur: 0.to_d, priced: false
+          security: security, symbol: symbol, quantity: 0.to_d, value_eur: 0.to_d, unrounded_value_eur: 0.to_d
         }
+        # A missing quote affects valuation only. The latest provider snapshot
+        # must include all units, even on the first observation of a coin.
         position[:quantity] += total
         unless asset["price_status"] == "missing" || asset["price_eur"].blank?
-          position[:priced] = true
           position[:value_eur] += BigDecimal(asset["value_eur"].to_s)
           position[:unrounded_value_eur] += total * BigDecimal(asset["price_eur"].to_s)
         end
@@ -90,10 +91,6 @@ class BitvavoAccount::HoldingsProcessor
     end
 
     def import_position(position)
-      # A prior sync today may have written a price that has since disappeared.
-      # Keep the units but remove that value, just as the imported total does.
-      return unless position[:priced] || todays_provider_security_ids.include?(position[:security].id)
-
       # The amount is the cent-rounded value the account balance is built from;
       # the price is Bitvavo's unrounded one.
       amount, = convert_from_eur(position[:value_eur], date: Date.current)
@@ -115,10 +112,6 @@ class BitvavoAccount::HoldingsProcessor
       nil
     rescue StandardError => e
       log_failure(position[:symbol], e)
-    end
-
-    def todays_provider_security_ids
-      @todays_provider_security_ids ||= provider_holdings.where(date: Date.current).pluck(Arel.sql(PROVIDER_SECURITY)).to_set
     end
 
     def provider_holdings
@@ -162,7 +155,7 @@ class BitvavoAccount::HoldingsProcessor
         DebugLogEntry.capture(
           category: "provider_sync_error",
           level: "error",
-          message: "Failed to process Bitvavo holding#{" #{symbol}" if symbol.present?}: #{error.message}",
+          message: "Failed to process Bitvavo holding",
           source: self.class.name,
           provider_key: "bitvavo",
           family: bitvavo_account.bitvavo_item&.family,
@@ -171,6 +164,6 @@ class BitvavoAccount::HoldingsProcessor
         )
       end
 
-      { kind: kind, symbol: symbol, error: error.message, error_class: error.class.name }
+      { kind: kind, symbol: symbol, error_class: error.class.name }
     end
 end

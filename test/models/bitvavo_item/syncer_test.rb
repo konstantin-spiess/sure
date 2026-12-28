@@ -26,6 +26,21 @@ class BitvavoItem::SyncerTest < ActiveSupport::TestCase
     assert @item.reload.requires_update?
     assert @sync.reload.failed?
     assert_equal I18n.t("bitvavo_item.syncer.credentials_invalid"), @sync.error
+    assert DebugLogEntry.exists?(family: @family, provider_key: "bitvavo", source: "BitvavoItem::Syncer")
+  end
+
+  test "a staking permission failure keeps the last snapshot and asks for a credential update" do
+    @bitvavo_account.update!(raw_payload: { "cash_eur" => "0", "assets" => [], "staking_balance" => [] })
+    previous = @bitvavo_account.raw_payload
+    provider = mock
+    provider.stubs(:balance).returns([])
+    provider.stubs(:staking_balance).raises(Provider::Bitvavo::PermissionError.new("Denied", error_code: 311))
+    @item.stubs(:bitvavo_provider).returns(provider)
+
+    assert_raises(Provider::Bitvavo::PermissionError) { perform }
+    assert @item.reload.requires_update?
+    assert_equal I18n.t("bitvavo_item.syncer.errors.permission"), @sync.reload.error
+    assert_equal previous, @bitvavo_account.reload.raw_payload
   end
 
   {
@@ -160,12 +175,14 @@ class BitvavoItem::SyncerTest < ActiveSupport::TestCase
 
   test "process_accounts captures a processor that raises" do
     link_account
-    BitvavoAccount::Processor.any_instance.stubs(:process).raises(StandardError, "boom")
-    DebugLogEntry.expects(:capture).with(has_entries(provider_key: "bitvavo", family: @family))
+    BitvavoAccount::Processor.any_instance.stubs(:process).raises(StandardError, "private provider data")
 
     result = @item.process_accounts
 
     assert_equal [ false ], result.map { |entry| entry[:success] }
+    log = DebugLogEntry.find_by!(family: @family, provider_key: "bitvavo", source: "BitvavoItem")
+    assert_equal "StandardError", log.metadata["error_class"]
+    refute_includes [ log.message, log.metadata, result ].to_s, "private provider data"
   end
 
   private

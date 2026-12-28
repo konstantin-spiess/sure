@@ -51,6 +51,10 @@ module SettingsHelper
     render partial: "settings/section", locals: { title: title, subtitle: subtitle, content: content, collapsible: collapsible, open: open, auto_open_param: auto_open_param, status: status, meta: meta, actions: actions, badge: badge }
   end
 
+  def new_bitvavo_connection
+    Current.family.bitvavo_items.build(name: t("settings.providers.bitvavo_panel.default_connection_name"))
+  end
+
   def provider_summary(provider_key)
     key = provider_key.to_s.downcase
 

@@ -79,7 +79,7 @@ en:
       setup_action: Import Account
       import_accounts_menu: Import Account
       stale_rate_warning: "Balance is approximate because the exact exchange rate for %{date} was unavailable. Will update on next sync."
-      missing_prices_warning: "Not included in the balance, because no price is available: %{symbols}. Will update on next sync."
+      missing_prices_warning: "Prices are unavailable for %{symbols}. Your holdings include the units, but their value is excluded from the balance until a price is available."
       stale_prices_warning: "Bitvavo has no current EUR price for %{symbols}, so the last stored price is used."
       staking_carried_forward_warning: "Bitvavo's staking balance was unavailable, so staked amounts are from the previous sync. Will update on next sync."
   bitvavo_item:

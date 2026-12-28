@@ -71,6 +71,28 @@ class BitvavoAccount::HoldingsProcessorTest < ActiveSupport::TestCase
     end
   end
 
+  test "a new unpriced asset retains units through pricing and a later exit" do
+    provider = mock
+    cash = { "symbol" => "EUR", "available" => "50", "inOrder" => "0" }
+    coin = { "symbol" => "ETH", "available" => "2", "inOrder" => "0" }
+    quote = { "market" => "ETH-EUR", "price" => "2000" }
+    provider.stubs(:staking_balance).returns([])
+    provider.stubs(:balance).returns([ cash, coin ], [ cash, coin ], [ cash ])
+    provider.stubs(:ticker_prices).returns([], [ quote ], [ quote ])
+
+    [ [ 2, 0, [ "ETH" ] ], [ 2, 4000, [] ], [ 0, 0, [] ] ].each do |units, value, missing|
+      BitvavoItem::Importer.new(@item, bitvavo_provider: provider).import
+      assert BitvavoAccount::Processor.new(@bitvavo_account.reload).process[:success]
+      assert_equal missing, @bitvavo_account.extra.dig("bitvavo", "missing_prices")
+      Balance::Materializer.new(@account.reload, strategy: :reverse).materialize_balances
+      holding = @account.holdings.where(date: Date.current, security: @eth).sole
+      assert_equal [ units, value ], [ holding.qty, holding.amount ]
+      today = @account.balances.find_by!(date: Date.current, currency: "EUR")
+      assert_equal [ 50 + value, 50 ], [ today.end_balance, today.end_cash_balance ]
+      assert_empty @account.entries.trades
+    end
+  end
+
   test "a remapped position is only zeroed after the provider stops listing it" do
     snapshot("ETH" => { "total" => "1", "price_eur" => "2000", "value_eur" => "2000" })
     assert process[:success]
@@ -103,16 +125,18 @@ class BitvavoAccount::HoldingsProcessorTest < ActiveSupport::TestCase
     assert_equal "bitvavo_absent_#{btc.id}_#{Date.current}", zero.external_id
   end
 
-  test "does not zero a coin that is still held but has no price" do
+  test "the latest portfolio keeps an unpriced coin's current units alongside priced coins" do
     sol = security("SOL")
     previous_holding(sol)
-    snapshot("SOL" => { "total" => "2.0", "price_eur" => nil, "value_eur" => "0.0", "price_status" => "missing" })
+    snapshot("SOL" => { "total" => "3.0", "price_eur" => nil, "value_eur" => "0.0", "price_status" => "missing" },
+             "ETH" => { "total" => "1.0", "price_eur" => "2000", "value_eur" => "2000.0" })
 
     result = process
 
     assert_equal true, result[:success], result.inspect
-    assert_nil @account.holdings.find_by(security: sol, date: Date.current)
-    assert_equal BigDecimal("2"), @account.holdings.where(security: sol).order(:date).last.qty
+    assert_equal({ sol.id => 3, @eth.id => 1 }, Holding::PortfolioSnapshot.new(@account.reload).to_h)
+    assert_equal 0, @account.holdings.find_by!(security: sol, date: Date.current).amount
+    assert_equal 2, @account.holdings.find_by!(security: sol, date: Date.yesterday).qty
   end
 
   test "an empty wallet zeroes every earlier holding" do
