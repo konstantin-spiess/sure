@@ -252,11 +252,34 @@ class BitvavoItem::ImporterTest < ActiveSupport::TestCase
     end
   end
 
+  test "conflicting versions of a transaction never replace either snapshot" do
+    import
+    account = @item.bitvavo_accounts.sole
+    previous = account.attributes.slice("raw_transactions_payload", "raw_payload")
+    @provider.stubs(:balance).returns([ { "symbol" => "EUR", "available" => "77", "inOrder" => "0" } ])
+    row = { "transactionId" => "x", "type" => "deposit", "receivedCurrency" => "EUR", "receivedAmount" => "77" }
+    @provider.stubs(:account_history).returns(page(1, 1, [ row, row.merge("receivedAmount" => "7") ]))
+    assert_raises(BitvavoItem::Importer::MalformedResponseError) { import }
+    assert_equal previous, account.reload.attributes.slice(*previous.keys)
+  end
+
   test "a malformed type cannot carry private data into the history snapshot" do
     row = { "transactionId" => "bad", "type" => { "address" => "private" } }
     @provider.stubs(:account_history).returns(page(1, 1, [ row ]))
     import
     assert_equal [ { "transactionId" => "bad" } ], @item.bitvavo_accounts.sole.raw_transactions_payload["history"]
+  end
+
+  test "nested fields cannot carry an address into a history row or change its direction" do
+    row = { "transactionId" => "x", "type" => "buy", "executedAt" => Time.current.iso8601,
+            "priceCurrency" => { "address" => "private" }, "receivedCurrency" => "ETH", "receivedAmount" => "1",
+            "sentCurrency" => "EUR", "sentAmount" => "5" }
+    @provider.stubs(:account_history).returns(page(1, 1, [ row ]))
+    import
+    stored = @item.bitvavo_accounts.sole.raw_transactions_payload["history"].sole
+    refute_includes stored.to_s, "private"
+    assert_equal "x", stored["transactionId"]
+    assert_raises(KeyError) { BitvavoAccount::HistoryRow.new(stored) }
   end
 
   test "failure after the first page preserves both the old history and balance" do

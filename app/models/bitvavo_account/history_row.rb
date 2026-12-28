@@ -11,6 +11,10 @@ class BitvavoAccount::HistoryRow
 
   attr_reader :raw, :type, :date, :sent, :received, :fee_currency, :fee, :sent_amount, :received_amount, :price
 
+  def self.never_posted_type?(type)
+    NEVER_POSTED.include?(type) || type.start_with?("margin_loan_")
+  end
+
   def initialize(raw)
     @raw = raw
     @type = raw.fetch("type")
@@ -27,6 +31,14 @@ class BitvavoAccount::HistoryRow
 
   def id
     raw.fetch("transactionId")
+  end
+
+  def external_id
+    "bitvavo_#{id}"
+  end
+
+  def fee_id
+    "#{external_id}_fee" if fee_currency == "EUR" && !swap?
   end
 
   def action
@@ -103,7 +115,7 @@ class BitvavoAccount::HistoryRow
 
   private
     def never_posted?
-      NEVER_POSTED.include?(type) || type.start_with?("margin_loan_")
+      self.class.never_posted_type?(type)
     end
 
     def leg(prefix)

@@ -54,6 +54,36 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     assert_equal before, entries.order(:external_id).map { |e| [ e.attributes, e.entryable.attributes ] }
   end
 
+  test "a real transaction id takes precedence over a generated fee id, even across imports" do
+    withdrawal = row("x", "withdrawal", sent: [ "EUR", "10" ], fees: [ "EUR", "1" ])
+    deposit = row("x_fee", "deposit", received: [ "EUR", "5" ])
+    [ [ withdrawal, deposit ], [ withdrawal ] ].each do |history|
+      store(history)
+      assert_equal "x", process.sole[:transaction_id]
+      assert_equal(-5, entries.sole.amount)
+    end
+  end
+
+  test "a real transaction cannot reuse a previously booked fee id" do
+    store([ row("x", "withdrawal", sent: [ "EUR", "10" ], fees: [ "EUR", "1" ]) ])
+    assert_empty process
+    store([ row("x_fee", "deposit", received: [ "EUR", "5" ]) ])
+    assert_equal "x_fee", process.sole[:transaction_id]
+    assert_equal [ "standard", "Fee", 1 ], cash_entry("x_fee")
+  end
+
+  test "restores a missing EUR fee without replacing an edited coin movement" do
+    store([ row("x", "withdrawal", sent: [ "ETH", "2" ], fees: [ "EUR", "1" ]) ])
+    assert_empty process
+    entry("x").update!(name: "My transfer", user_modified: true)
+    original = entry("x").attributes
+    entry("x_fee").destroy!
+    2.times { assert_empty process }
+    assert_equal original, entry("x").attributes
+    assert_equal [ "standard", "Fee", 1 ], cash_entry("x_fee")
+    assert_equal 2, entries.count
+  end
+
   test "uses the price evidence for included buy fees, derives an absent price and nets a coin fee" do
     store([
       row("a", "convert_buy", sent: [ "EUR", "10.1" ], received: [ "ETH", "2" ], price: "5", fees: [ "EUR", "0.1" ]),
@@ -223,6 +253,7 @@ class BitvavoAccount::ActivityProcessorTest < ActiveSupport::TestCase
     result = BitvavoAccount::Processor.new(@provider_account).process
     assert result[:success], result.inspect
     assert_equal({ "margin_loan_interest" => 1, "loan" => 1 }, metadata["unposted"])
+    assert_empty @provider_account.warning_messages
     assert_equal [ "bitvavo_cash" ], entries.pluck(:external_id)
     assert_includes metadata["history_mismatches"], { "asset" => "ETH", "difference" => "-1.0" }
   end

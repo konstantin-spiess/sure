@@ -137,7 +137,9 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
   test "index renders bitvavo items with their sync warnings" do
     bitvavo_item = bitvavo_items(:one)
     bitvavo_account = bitvavo_accounts(:one)
-    bitvavo_account.update!(extra: { "bitvavo" => { "missing_prices" => [ "XYZ" ] } })
+    bitvavo_account.update!(extra: { "bitvavo" => {
+      "missing_prices" => [ "XYZ" ], "unposted" => { "buy" => 2, "internal_transfer" => 3, "margin_loan_interest" => 1 }
+    } })
     AccountProvider.create!(account: accounts(:crypto), provider: bitvavo_account)
 
     get accounts_url
@@ -145,6 +147,14 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_select "##{dom_id(bitvavo_item)}"
     assert_includes response.body, I18n.t("bitvavo_items.bitvavo_item.missing_prices_warning", symbols: "XYZ")
+    warning = I18n.t("bitvavo_items.bitvavo_item.unposted_warning", count: 2)
+    assert_includes response.body, warning
+
+    sign_in users(:family_member)
+    get accounts_url
+    assert_response :success
+    assert_select "##{dom_id(bitvavo_item)}", count: 0
+    assert_not_includes response.body, warning
   end
 
   test "index titles each ibkr connection with its own name" do

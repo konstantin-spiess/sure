@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 class BitvavoAccount::ActivityProcessor
+  ExistingEntry = Data.define(:price_missing, :transaction_id)
+  class ExternalIdConflict < StandardError; end
+
   def initialize(bitvavo_account)
     @provider_account = bitvavo_account
     @account = bitvavo_account.current_account
@@ -24,14 +27,10 @@ class BitvavoAccount::ActivityProcessor
       record_failure(raw, e)
       nil
     end
+    rows = bookable_rows(rows)
     warm_prices(rows)
     rows.each do |row|
-      replay(row)
-      if row.action
-        book(row)
-      else
-        @unposted[row.type] += 1
-      end
+      book(row)
     rescue StandardError => e
       record_failure(row.raw, e)
     end
@@ -40,20 +39,53 @@ class BitvavoAccount::ActivityProcessor
   end
 
   private
-    # The subquery reads the healing flag without loading every Trade and its
-    # raw metadata. Only flagged rows need the full entry/protection check.
+    # Fees are Transactions, so both types must supply the original provider id.
     def preload_entries
-      @existing = @account.entries.where(source: "bitvavo").where("starts_with(external_id, 'bitvavo_')")
-        .pluck(:external_id, Arel.sql("(SELECT trades.extra -> 'bitvavo' ->> 'price_missing' FROM trades " \
-          "WHERE entries.entryable_type = 'Trade' AND trades.id = entries.entryable_id)")).to_h
+      @existing = @account.entries.where(source: "bitvavo").where("starts_with(entries.external_id, 'bitvavo_')")
+        .joins("LEFT JOIN trades ON entries.entryable_type = 'Trade' AND trades.id = entries.entryable_id")
+        .joins("LEFT JOIN transactions ON entries.entryable_type = 'Transaction' AND transactions.id = entries.entryable_id")
+        .pluck(:external_id, Arel.sql("trades.extra -> 'bitvavo' ->> 'price_missing'"),
+          Arel.sql("COALESCE(trades.extra, transactions.extra) -> 'bitvavo' ->> 'transaction_id'"))
+        .to_h { |id, missing, owner| [ id, ExistingEntry.new(missing == "true", owner) ] }
+    end
+
+    def bookable_rows(rows)
+      # Reserve ordinary ids before assigning generated fees,
+      # regardless of execution order.
+      ordinary_ids = Set.new
+      rows.each do |row|
+        ordinary_ids << row.external_id if row.action && row.id.end_with?("_fee")
+      end
+      rows.select do |row|
+        replay(row)
+        unless row.action
+          @unposted[row.type] += 1
+          next false
+        end
+
+        raise ExternalIdConflict if external_id_conflict?(row, ordinary_ids)
+        true
+      rescue StandardError => e
+        record_failure(row.raw, e)
+        false
+      end
+    end
+
+    def external_id_conflict?(row, ordinary_ids)
+      owner = @existing[row.external_id]&.transaction_id
+      return true if owner && owner != row.id
+      return false unless row.fee_id
+
+      existing = @existing[row.fee_id]
+      existing ? existing.transaction_id != row.id : ordinary_ids.include?(row.fee_id)
     end
 
     def warm_prices(rows)
       spans = {}
       rows.each do |row|
         next unless %i[deposit withdrawal].include?(row.action) && row.symbol != "EUR"
-        id = "bitvavo_#{row.id}"
-        next if @existing.key?(id) && @existing[id] != "true"
+        id = row.external_id
+        next if @existing.key?(id) && !@existing[id].price_missing
 
         first, last = spans.fetch(row.symbol, [ row.date, row.date ])
         spans[row.symbol] = [ [ first, row.date ].min, [ last, row.date ].max ]
@@ -84,9 +116,10 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def book(row)
-      id = "bitvavo_#{row.id}"
-      if @existing.key?(id)
-        heal_price(id) if @existing[id] == "true"
+      id = row.external_id
+      if (existing = @existing[id])
+        heal_price(id) if existing.price_missing
+        book_fee(row)
         return
       end
 
@@ -98,6 +131,7 @@ class BitvavoAccount::ActivityProcessor
         else
           book_coin_movement(row, id)
         end
+        book_fee(row)
       end
       if !BitvavoAccount::HistoryRow::CORE_TYPES.include?(row.type) && @unknown_types.add?(row.type)
         capture("Booked unfamiliar Bitvavo activity by shape", transaction_id: row.id, type: row.type)
@@ -116,13 +150,13 @@ class BitvavoAccount::ActivityProcessor
       label = row.action == :deposit ? "Contribution" : "Withdrawal"
       create_entry(row, id, amount: -row.quantity, currency: "EUR", name: name(row.action, row.quantity, "EUR"),
         entryable: Transaction.new(kind: "funds_movement", investment_activity_label: label, extra: row.entry_extra))
-      book_fee(row, id) if row.fee.positive?
     end
 
-    def book_fee(row, id)
-      return if @existing.key?("#{id}_fee")
+    def book_fee(row)
+      id = row.fee_id
+      return unless id && !@existing.key?(id)
 
-      create_entry(row, "#{id}_fee", amount: row.fee, currency: "EUR", name: name(:fee, row.fee, "EUR"),
+      create_entry(row, id, amount: row.fee, currency: "EUR", name: name(:fee, row.fee, "EUR"),
         entryable: Transaction.new(kind: "standard", investment_activity_label: "Fee", extra: row.entry_extra))
     end
 
@@ -138,7 +172,6 @@ class BitvavoAccount::ActivityProcessor
       end
       create_trade(row, id, label: "Transfer", quantity: row.net_quantity, price: price,
         amount: 0, currency: currency, extra: extra)
-      book_fee(row, id) if row.fee_currency == "EUR"
     end
 
     def create_trade(row, id, label:, quantity:, price:, amount:, currency:, fee: 0, extra: row.entry_extra)

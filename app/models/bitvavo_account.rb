@@ -38,8 +38,10 @@ class BitvavoAccount < ApplicationRecord
   def warning_messages
     meta = extra.to_h["bitvavo"].to_h
     scope = "bitvavo_items.bitvavo_item"
+    unposted = meta["unposted"].to_h.sum { |type, count| HistoryRow.never_posted_type?(type) ? 0 : count.to_i }
 
     [
+      (I18n.t("#{scope}.unposted_warning", count: unposted) if unposted.positive?),
       (I18n.t("#{scope}.stale_rate_warning", date: meta["rate_target_date"]) if meta["stale_rate"].to_s == "true"),
       (I18n.t("#{scope}.missing_prices_warning", symbols: Array(meta["missing_prices"]).to_sentence) if Array(meta["missing_prices"]).any?),
       (I18n.t("#{scope}.stale_prices_warning", symbols: Array(meta["stale_prices"]).to_sentence) if Array(meta["stale_prices"]).any?),

@@ -78,6 +78,9 @@ en:
       setup_description: Import this Bitvavo connection as a Crypto exchange account.
       setup_action: Import Account
       import_accounts_menu: Import Account
+      unposted_warning:
+        one: "1 Bitvavo transaction is missing from activity. Historical performance may be incomplete."
+        other: "%{count} Bitvavo transactions are missing from activity. Historical performance may be incomplete."
       stale_rate_warning: "Balance is approximate because the exact exchange rate for %{date} was unavailable. Will update on next sync."
       missing_prices_warning: "Prices are unavailable for %{symbols}. Your holdings include the units, but their value is excluded from the balance until a price is available."
       stale_prices_warning: "Bitvavo has no current EUR price for %{symbols}, so the last stored price is used."

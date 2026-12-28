@@ -25,13 +25,12 @@ class BitvavoItem::History
         id = row.is_a?(Hash) && row["transactionId"]
         raise InvalidPage, "Bitvavo history row has no id" unless id.is_a?(String) && id.present?
 
-        if rows.key?(id)
+        activity = stored_activity(row)
+        if (previous = rows[id])
+          raise InvalidPage, "Conflicting Bitvavo history rows for one transaction" unless previous == activity
           capture("Duplicate Bitvavo history row", transaction_id: id, page: page)
         else
-          # A malformed type can itself contain private fields. Leave it
-          # missing so the processor reports the row without storing them.
-          rows[id] = row.except("address")
-          rows[id].delete("type") unless row["type"].is_a?(String)
+          rows[id] = activity
         end
       end
       break if page >= total
@@ -49,6 +48,17 @@ class BitvavoItem::History
   end
 
   private
+    # Keep only documented booking fields. Nested values can contain private
+    # references. Retain the id for diagnostics without booking a partial row.
+    def stored_activity(row)
+      activity = row.slice(*BitvavoAccount::HistoryRow::METADATA_FIELDS)
+      activity.delete("type") unless activity["type"].is_a?(String)
+      if activity.any? { |_, value| value.is_a?(Hash) || value.is_a?(Array) }
+        return activity.slice("transactionId", "type")
+      end
+      activity
+    end
+
     def time_key(timestamp)
       Time.iso8601(timestamp).to_r
     rescue ArgumentError, TypeError
