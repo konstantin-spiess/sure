@@ -93,6 +93,7 @@ class Provider::ConnectionDeclarationTest < ActiveSupport::TestCase
   ITEM_LIST_QUERIES = {
     "akahu"          => [ ->(i) { i.active.ordered }, ->(i) { i.active.ordered } ],
     "binance"        => [ ->(i) { i.active.ordered }, ->(i) { i.active.ordered } ],
+    "bitvavo"        => [ ->(i) { i.active.ordered }, ->(i) { i.active.ordered } ],
     "brex"           => [ ->(i) { i.active.ordered }, ->(i) { i.active.ordered.includes(:syncs, :brex_accounts) } ],
     "coinbase"       => [ ->(i) { i.ordered }, ->(i) { i.ordered } ],
     "coinspot"       => [ ->(i) { i.active.ordered }, ->(i) { i.active.ordered } ],
@@ -152,6 +153,7 @@ class Provider::ConnectionDeclarationTest < ActiveSupport::TestCase
   ACCOUNTS_INDEX_QUERIES = {
     "akahu"          => ->(i) { i.ordered.with_attached_logo.includes(:akahu_accounts) },
     "binance"        => ->(i) { i.ordered.with_attached_logo.includes(:binance_accounts, :accounts) },
+    "bitvavo"        => ->(i) { i.ordered },
     "brex"           => ->(i) { i.ordered.with_attached_logo.includes(:accounts, brex_accounts: :account_provider) },
     "coinbase"       => ->(i) { i.ordered.with_attached_logo.includes(:coinbase_accounts, :accounts) },
     "coinspot"       => ->(i) { i.ordered.with_attached_logo.includes(:coinspot_accounts, :accounts) },
