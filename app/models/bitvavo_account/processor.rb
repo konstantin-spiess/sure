@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Applies the combined account's latest snapshot to its linked Sure account:
-# today's holdings, then the balance and cash in the family currency.
+# today's holdings, balance and cash, followed by its activity history.
 class BitvavoAccount::Processor
   include BitvavoAccount::EurConverter
 
@@ -21,6 +21,7 @@ class BitvavoAccount::Processor
     holdings_result = BitvavoAccount::HoldingsProcessor.new(bitvavo_account).process
     failures = Array(holdings_result&.dig(:failures))
     process_account!(cash_eur)
+    failures.concat(BitvavoAccount::ActivityProcessor.new(bitvavo_account).process)
 
     account.ensure_opening_anchor_precedes_entries
 

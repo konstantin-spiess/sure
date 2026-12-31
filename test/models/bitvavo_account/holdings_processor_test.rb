@@ -25,6 +25,7 @@ class BitvavoAccount::HoldingsProcessorTest < ActiveSupport::TestCase
   # the account is worth €2,050, of which €50 is cash.
   test "the worked example reconciles after the account sync" do
     provider = mock
+    provider.stubs(:account_history).returns({ "currentPage" => 1, "totalPages" => 1, "maxItems" => 100, "items" => [] })
     provider.stubs(:balance).returns([
       { "symbol" => "ETH", "available" => "0.3", "inOrder" => "0.1" },
       { "symbol" => "EUR", "available" => "50", "inOrder" => "0" }
@@ -54,6 +55,7 @@ class BitvavoAccount::HoldingsProcessorTest < ActiveSupport::TestCase
 
   test "losing a same-day quote preserves the quantity and cash" do
     provider = mock
+    provider.stubs(:account_history).returns({ "currentPage" => 1, "totalPages" => 1, "maxItems" => 100, "items" => [] })
     provider.stubs(:balance).returns([ { "symbol" => "EUR", "available" => "50", "inOrder" => "0" } ])
     provider.stubs(:staking_balance).returns([ { "symbol" => "ETH", "amount" => "1" } ])
     provider.stubs(:ticker_prices).returns([ { "market" => "ETH-EUR", "price" => "2000" } ], [])
@@ -73,6 +75,7 @@ class BitvavoAccount::HoldingsProcessorTest < ActiveSupport::TestCase
 
   test "a new unpriced asset retains units through pricing and a later exit" do
     provider = mock
+    provider.stubs(:account_history).returns({ "currentPage" => 1, "totalPages" => 1, "maxItems" => 100, "items" => [] })
     cash = { "symbol" => "EUR", "available" => "50", "inOrder" => "0" }
     coin = { "symbol" => "ETH", "available" => "2", "inOrder" => "0" }
     quote = { "market" => "ETH-EUR", "price" => "2000" }
