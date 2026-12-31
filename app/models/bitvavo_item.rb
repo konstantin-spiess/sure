@@ -134,8 +134,7 @@ class BitvavoItem < ApplicationRecord
     bitvavo_accounts.size
   end
 
-  # The active combined accounts among `account_ids` whose last sync left a
-  # warning (stale rate or prices, missing prices, carried-forward staking).
+  # Only show warnings for accounts the viewer can access.
   def accounts_with_warnings(account_ids)
     bitvavo_accounts.select do |provider_account|
       linked = provider_account.account

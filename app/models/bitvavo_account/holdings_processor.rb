@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-# Turns the combined account's balance snapshot into today's holdings, one per
-# coin, valued in the family currency.
 class BitvavoAccount::HoldingsProcessor
   include BitvavoAccount::EurConverter
 
@@ -14,7 +12,6 @@ class BitvavoAccount::HoldingsProcessor
     @bitvavo_account = bitvavo_account
   end
 
-  # Unpriced coins stay in the snapshot so the absence sweep never sells them.
   def process
     return unless account&.accountable_type == "Crypto"
 
@@ -58,9 +55,7 @@ class BitvavoAccount::HoldingsProcessor
       assets.is_a?(Array) ? assets : nil
     end
 
-    # Every held coin, grouped by security: two symbols that resolve to one
-    # security would otherwise overwrite each other's holding. Returns
-    # [positions, failures].
+    # Group by security so symbols that resolve to the same coin cannot overwrite each other.
     def resolve_positions(assets)
       failures = []
       positions = {}

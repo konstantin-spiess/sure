@@ -78,7 +78,6 @@ class BitvavoItem::Importer
 
     # Without the carry-forward, coins locked in fixed staking would drop out
     # of the holding (and the balance) for as long as the endpoint fails.
-    # Returns [raw rows, "fresh" or "carried_forward", { symbol => staked }].
     def fetch_staking_balance
       staking = bitvavo_provider.staking_balance
       [ staking, "fresh", parse_staking_balance(staking) ]
@@ -122,7 +121,6 @@ class BitvavoItem::Importer
       end
     end
 
-    # { "ETH" => staked }
     def parse_staking_balance(rows)
       raise MalformedResponseError, "Bitvavo /stakingBalance did not return a list" unless rows.is_a?(Array)
 
@@ -162,7 +160,6 @@ class BitvavoItem::Importer
       end
     end
 
-    # Returns [cash_eur, assets], assets sorted by symbol and without EUR.
     def build_assets(balance_amounts, staking_amounts, tickers)
       symbols = (balance_amounts.keys + staking_amounts.keys).uniq.sort
       cash_eur = 0.to_d

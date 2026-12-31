@@ -13,7 +13,6 @@ class BitvavoAccount::Processor
     @bitvavo_account = bitvavo_account
   end
 
-  # Returns { success:, failures: }, or nil until the account is linked.
   def process
     return unless account.present?
 
@@ -23,7 +22,6 @@ class BitvavoAccount::Processor
     failures = Array(holdings_result&.dig(:failures))
     process_account!(cash_eur)
 
-    # The account was created, and anchored, before any of this existed.
     account.ensure_opening_anchor_precedes_entries
 
     { success: failures.empty?, failures: failures }

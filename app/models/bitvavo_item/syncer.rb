@@ -1,18 +1,13 @@
 # frozen_string_literal: true
 
-# One sync of a Bitvavo connection: credentials, import, account setup state,
-# processing of linked accounts, then their balance syncs.
-#
-# Only a credential, permission or IP-allowlist error marks the connection as
-# needing an update. Rate limits, clock skew and server errors fail just this
-# sync. Any processing or scheduling failure fails the sync too, rather than
-# completing it with part of the account unprocessed.
+# Only credential, permission or IP allowlist errors require connection changes.
+# Rate limits, clock skew and server errors fail just the current sync.
 class BitvavoItem::Syncer
   include SyncStats::Collector
 
   class ProcessingFailureError < StandardError; end
 
-  # Localized, actionable texts for the sync error, most specific first.
+  # Match subclasses before the generic provider error.
   ERROR_MESSAGE_KEYS = {
     Provider::Bitvavo::AuthenticationError => "authentication",
     Provider::Bitvavo::PermissionError => "permission",
@@ -68,9 +63,8 @@ class BitvavoItem::Syncer
     raise_on_failures!(bitvavo_item.process_accounts)
 
     update_status_text(sync, I18n.t("bitvavo_item.syncer.calculating_balances"))
-    # schedule_account_syncs reports a per-account failure instead of raising;
-    # ignoring it would leave that account's balance stale behind a
-    # successful sync.
+    # Scheduling returns per-account failures without raising. A missed balance
+    # update must still fail the sync.
     raise_on_failures!(bitvavo_item.schedule_account_syncs(
       parent_sync: sync,
       window_start_date: sync.window_start_date,
