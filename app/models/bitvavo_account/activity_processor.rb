@@ -16,7 +16,7 @@ class BitvavoAccount::ActivityProcessor
   end
 
   def process
-    # Connections discovered before history was introduced have only balances.
+    # Older snapshots can contain balances without a transaction history.
     history = @provider_account.raw_transactions_payload&.dig("history")
     return [] unless history && @account
 

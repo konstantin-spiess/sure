@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-# Amounts and directions come from the legs. Even Bitvavo's documented example
-# calls an EUR-to-coin purchase a sell.
+# Infer direction from the legs. Bitvavo's API example labels a purchase in EUR as a sell.
 class BitvavoAccount::HistoryRow
   NEVER_POSTED = %w[loan manually_assigned manually_assigned_bitvavo transfer internal_transfer].freeze
   CREDIT_TYPES = %w[staking fixed_staking withdrawal_cancelled external_transferred_funds rebate affiliate distribution].freeze
