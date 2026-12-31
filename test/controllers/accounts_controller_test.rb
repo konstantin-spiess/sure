@@ -74,7 +74,7 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
                @truelayer_items @redbark_items @akahu_items @up_items @monobank_items @fio_items
                @enable_banking_items @coinstats_items @coinbase_items @mercury_items @brex_items
                @ibkr_items @snaptrade_items @indexa_capital_items @sophtron_items @binance_items
-               @kraken_items @coinspot_items @questrade_items @wise_items @onchain_wallet_items
+               @kraken_items @bitvavo_items @coinspot_items @questrade_items @wise_items @onchain_wallet_items
                @trade_republic_items @trading212_items @sharesight_items]
     assert_equal Provider::Factory.connection_declarations.size + 1, lists.size
 
@@ -235,6 +235,19 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     get accounts_url
     assert_response :success
     assert_select "##{dom_id(kraken_item)}"
+  end
+
+  test "index renders bitvavo items with their sync warnings" do
+    bitvavo_item = bitvavo_items(:one)
+    bitvavo_account = bitvavo_accounts(:one)
+    bitvavo_account.update!(extra: { "bitvavo" => { "missing_prices" => [ "XYZ" ] } })
+    AccountProvider.create!(account: accounts(:crypto), provider: bitvavo_account)
+
+    get accounts_url
+
+    assert_response :success
+    assert_select "##{dom_id(bitvavo_item)}"
+    assert_includes response.body, I18n.t("bitvavo_items.bitvavo_item.missing_prices_warning", symbols: "XYZ")
   end
 
   test "index titles each ibkr connection with its own name" do

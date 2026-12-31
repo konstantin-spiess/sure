@@ -37,6 +37,11 @@ class LegacyProviderCardCountsTest < ActiveSupport::TestCase
       item: -> { binance_items(:one).tap { |item| item.binance_accounts.destroy_all } },
       provider_account: ->(item, index) { item.binance_accounts.create!(name: "Binance #{index}", account_type: "spot_#{index}", currency: "USD") }
     },
+    bitvavo: {
+      institution: false,
+      item: -> { BitvavoItem.create!(family: families(:dylan_family), name: "Bitvavo Counts", api_key: "key", api_secret: "secret") },
+      provider_account: ->(item, index) { item.bitvavo_accounts.create!(name: "Bitvavo #{index}", account_id: "bitvavo_counts_#{index}", account_type: "combined", currency: "EUR") }
+    },
     coinspot: {
       institution: false,
       setup_counts: false,
