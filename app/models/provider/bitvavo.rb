@@ -1,17 +1,6 @@
 # frozen_string_literal: true
 
-# Read-only client for Bitvavo's Exchange REST API v2. It only sends GETs, and
-# every endpoint it calls needs nothing beyond the key's read ("View")
-# permission.
-#
-# Where the API documentation is silent or wrong, this follows what Bitvavo
-# accepts in practice:
-#   * The signature covers the query string as well as the path, as the
-#     official SDKs sign it. The client signs exactly the request target it
-#     sends.
-#   * /account/history without fromDate and toDate returns only part of the
-#     history, so both bounds are always sent.
-#   * Amounts and prices are decimal strings. Read them with .parse_decimal.
+# Read-only Bitvavo client. All endpoints require at most the View permission.
 class Provider::Bitvavo
   include HTTParty
   include Provider::RateLimitable  # fully qualified: Provider::Bitvavo does not inherit from Provider, unlike the other includers
@@ -35,9 +24,8 @@ class Provider::Bitvavo
 
   CREDENTIAL_ERRORS = [ AuthenticationError, PermissionError, IpNotAllowedError ].freeze
 
-  # Bitvavo's errorCode values that callers handle differently from a plain
-  # failure. Every other code, including the 2xx-range invalid-parameter
-  # errors, is an ApiError.
+  # Bitvavo's numeric errorCode is independent of the HTTP status.
+  # For example, codes in the 200s indicate invalid parameters.
   ERROR_CLASSES = {
     300 => AuthenticationError, # the endpoint requires authentication
     301 => AuthenticationError, # the API key has an invalid length
@@ -56,19 +44,16 @@ class Provider::Bitvavo
   BASE_URL = "https://api.bitvavo.com"
   API_PREFIX = "/v2"
 
-  # Requests are spaced by this interval (overridable through
-  # BITVAVO_MIN_REQUEST_INTERVAL). The budget itself is 1000 weight points
-  # per key, reset every minute at the time the rate-limit headers announce:
-  # below the watermark the client waits for that reset. A key that goes over
-  # stays blocked for one more minute after the reset (Bitvavo's example: over
-  # at 12:00:15, unblocked at 12:02:00).
+  # BITVAVO_MIN_REQUEST_INTERVAL controls request spacing independently of
+  # the key's 1,000-point minute budget. Pause before exhausting the budget
+  # to avoid an extra minute of blocking.
   MIN_REQUEST_INTERVAL = 0.1
   RATE_LIMIT_LOW_WATERMARK = 50
   RATE_LIMIT_WINDOW_SECONDS = 60
   RATE_LIMIT_BLOCK_SECONDS = 60
   RATE_LIMIT_RESET_MARGIN = 1
 
-  # How long Bitvavo accepts a request after its timestamp (Bitvavo's default).
+  # Bitvavo's default validity window for signed requests.
   ACCESS_WINDOW_MS = 10_000
 
   MAX_HISTORY_ITEMS = 100
@@ -81,18 +66,14 @@ class Provider::Bitvavo
   ERROR_TEXT_LIMIT = 200
 
   base_uri BASE_URL
-  # The key and signature travel in custom headers, which HTTParty resends on
-  # a redirect, so redirects are not followed: a 3xx is a failed request.
+  # HTTParty forwards custom headers on redirects, including the key and signature.
   follow_redirects false
-  # Net::HTTP resends a timed-out GET as it was, with a timestamp that may by
-  # then be outside the access window. Retries are this client's, each signed
-  # afresh.
+  # Net::HTTP would reuse a potentially expired timestamp on retry.
+  # Let the client sign each attempt afresh.
   default_options.merge!({ open_timeout: 5, read_timeout: 20, max_retries: 0 }.merge(httparty_ssl_options))
 
-  # Parses an amount or price from a Bitvavo response. Anything other than a
-  # plain decimal raises instead of becoming a wrong number: "34,243".to_d is
-  # 34, and BigDecimal() alone accepts "1_000", "NaN" and padded strings.
-  # nil (a field the row does not have) stays nil.
+  # Require plain decimals. "34,243".to_d silently returns 34, and
+  # BigDecimal accepts both underscores and NaN.
   def self.parse_decimal(value)
     return nil if value.nil?
     return BigDecimal(value) if value.is_a?(Integer)
@@ -106,28 +87,21 @@ class Provider::Bitvavo
     @api_secret = api_secret # pipelock:ignore user-supplied Bitvavo credential kept in memory for signed requests
   end
 
-  # Keeps the credentials out of anything that prints the client.
   def inspect
     "#<#{self.class.name}>"
   end
 
-  # Every asset with a balance above zero:
-  # [{ "symbol" => "BTC", "available" => "1.5", "inOrder" => "0.5" }].
-  # Coins locked in fixed staking are not included (see #staking_balance);
-  # coins in flexible staking are.
+  # Flexible staking is included here. Fixed staking is reported separately.
   def balance
     signed_get("/balance", expect: Array)
   end
 
-  # Coins locked in fixed staking: [{ "symbol" => "ETH", "amount" => "0.6" }].
   def staking_balance
     signed_get("/stakingBalance", expect: Array)
   end
 
-  # One page of the account history:
-  # { "items" => [...], "currentPage" => 1, "totalPages" => 3, "maxItems" => 100 }.
-  # `from` and `to` are Times or Unix milliseconds. There is deliberately no
-  # type filter: the response holds types the filter does not accept.
+  # Always send both bounds (Time or Unix milliseconds) to avoid truncating
+  # history. Omit the type filter because it rejects some valid activity types.
   def account_history(from:, to:, page:, max_items: MAX_HISTORY_ITEMS)
     from_ms = unix_ms(from, :from)
     to_ms = unix_ms(to, :to)
@@ -144,8 +118,6 @@ class Provider::Bitvavo
     )
   end
 
-  # The last trade price of every market:
-  # [{ "market" => "BTC-EUR", "price" => "34243" }].
   def ticker_prices
     signed_get("/ticker/price", expect: Array)
   end
@@ -162,9 +134,7 @@ class Provider::Bitvavo
 
     attr_reader :api_key, :api_secret
 
-    # Public endpoints are signed as well, so they count against the key's
-    # budget rather than the per-IP limit for anonymous requests, which blocks
-    # for 15 minutes. A rate-limited request is retried once, after the block.
+    # Sign public requests to use the key's budget and avoid the anonymous IP limit.
     def signed_get(path, params = {}, expect:)
       target = request_target(path, params)
       retried = false
@@ -175,6 +145,8 @@ class Provider::Bitvavo
         raise if retried
 
         retried = true
+        # Treat resetat as the budget reset. Allow another minute in case
+        # the block outlasts the reset.
         wait = seconds_until_budget_reset + RATE_LIMIT_BLOCK_SECONDS + RATE_LIMIT_RESET_MARGIN
         capture_rate_limit(e, path, wait)
         wait_for_rate_limit(wait)
@@ -187,9 +159,7 @@ class Provider::Bitvavo
       query.empty? ? "#{API_PREFIX}#{path}" : "#{API_PREFIX}#{path}?#{query}"
     end
 
-    # Each attempt gets its own timestamp and signature. Network failures
-    # become an ApiError whose message names only the exception class, so no
-    # host, path or query reaches it; the original stays as its cause.
+    # Keep request URLs out of error messages while preserving the original cause.
     def send_signed_get(target)
       pause_for_rate_limit_budget
       throttle_request
@@ -211,8 +181,7 @@ class Provider::Bitvavo
       }
     end
 
-    # Hex HMAC-SHA256 over timestamp + method + request target + body, with
-    # no separators. The target includes /v2 and the query string.
+    # Sign the exact request target, including /v2 and the encoded query string.
     def sign(timestamp, method, target, body = "")
       OpenSSL::HMAC.hexdigest("SHA256", api_secret, "#{timestamp}#{method}#{target}#{body}")
     end
@@ -248,9 +217,7 @@ class Provider::Bitvavo
       wait_for_rate_limit(seconds_until_budget_reset + RATE_LIMIT_RESET_MARGIN)
     end
 
-    # Time until the reset the last response announced. The reset is at most
-    # a window away, so a later one (a bad header) is cut to a window, and a
-    # missing one counts as a whole window.
+    # Cap the estimated time to reset at one window, even for a bad header.
     def seconds_until_budget_reset
       return RATE_LIMIT_WINDOW_SECONDS unless @rate_limit_reset_at
 
@@ -263,9 +230,7 @@ class Provider::Bitvavo
       sleep(seconds)
     end
 
-    # Support needs to tell a key that went over its budget, and was blocked,
-    # from the routine pauses before the budget runs out, so the 429 is
-    # recorded even when the retry succeeds. The endpoint is the path alone.
+    # Log the block before retrying so a successful retry cannot hide it.
     def capture_rate_limit(error, path, wait)
       DebugLogEntry.capture(
         category: "provider_sync",
@@ -282,9 +247,7 @@ class Provider::Bitvavo
       )
     end
 
-    # An errorCode in the body is an error whatever the HTTP status. Any other
-    # non-2xx status, unparseable JSON or an unexpected top-level type is an
-    # ApiError.
+    # A successful HTTP response can still contain a Bitvavo error.
     def handle_response(response, expect:)
       status = response.code.to_i
       body = parse_json(response.body)
@@ -313,10 +276,8 @@ class Provider::Bitvavo
       ERROR_CLASSES.fetch(code, ApiError).new(message, error_code: code, http_status: status)
     end
 
-    # Bitvavo's error text reaches sync errors and logs. It is shortened, and
-    # stripped of the credentials, of any long hex run (keys, secrets and
-    # signatures are hex) and of query strings, in case Bitvavo ever echoes
-    # one back.
+    # Provider errors can echo credentials or query strings into sync logs.
+    # Long hex strings may contain keys or signatures.
     def sanitized_error_text(text)
       return nil unless text.is_a?(String)
 

@@ -16,9 +16,7 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
     travel_to NOW, with_usec: true
   end
 
-  # ================================
   # Signing and headers
-  # ================================
 
   test "sign reproduces the documented test vector" do
     body = '{"market":"BTC-EUR","side":"buy","price":"5000","amount":"1.23","orderType":"limit"}'
@@ -55,9 +53,7 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
     assert_equal 13, NOW_MS.length
   end
 
-  # ================================
   # Endpoints
-  # ================================
 
   test "each endpoint is a GET to its path and returns the parsed body" do
     {
@@ -103,9 +99,7 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
     assert_not_requested :get, /api\.bitvavo\.com/
   end
 
-  # ================================
   # Errors
-  # ================================
 
   test "each Bitvavo error code maps to its error class" do
     @provider.stubs(:sleep)
@@ -234,9 +228,7 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
     assert_equal "#<Provider::Bitvavo>", @provider.inspect
   end
 
-  # ================================
   # Rate limiting
-  # ================================
 
   test "requests are spaced by the minimum interval, overridable through the environment" do
     provider = Provider::Bitvavo.new(api_key: API_KEY, api_secret: API_SECRET)
@@ -392,9 +384,7 @@ class Provider::BitvavoTest < ActiveSupport::TestCase
     assert_equal 0, http.max_retries
   end
 
-  # ================================
   # Decimal parsing
-  # ================================
 
   test "parse_decimal reads plain decimals at full precision" do
     assert_equal BigDecimal("0.3"), Provider::Bitvavo.parse_decimal("0.3")
