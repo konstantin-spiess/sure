@@ -48,16 +48,35 @@ class BitvavoAccount::HistoryRow
     "bitvavo_#{id}"
   end
 
-  def fee_id
-    "#{external_id}_fee" if fee_currency == "EUR" && !swap?
-  end
-
   def known_type?
     KNOWN_TYPES.include?(type)
   end
 
   def swap?
     %i[buy sell].include?(action)
+  end
+
+  def conversion?
+    action == :conversion
+  end
+
+  def trade_ids
+    @trade_ids ||= conversion? ? [ "#{external_id}_out", "#{external_id}_in" ] : [ external_id ]
+  end
+
+  def fee_id
+    "#{external_id}_fee" if fee_currency == "EUR" && !swap? && !conversion?
+  end
+
+  # priceAmount is per unit. The type can identify the priced side, but
+  # the currencies alone determine which position increases or decreases.
+  def conversion_value_eur
+    return unless price&.positive? && raw["priceCurrency"] == "EUR"
+
+    case type
+    when "buy", "convert_buy" then price * received_amount
+    when "sell", "convert_sell" then price * sent_amount
+    end
   end
 
   def symbol
@@ -74,11 +93,19 @@ class BitvavoAccount::HistoryRow
   end
 
   def coin_movement?
-    trade? && !swap?
+    trade? && !swap? && !conversion?
   end
 
-  def net_quantity
-    quantity - (fee_currency == symbol ? fee : 0)
+  def fee_in(currency)
+    fee_currency == currency ? fee : 0
+  end
+
+  def net_quantity(asset = symbol)
+    return -sent_amount - fee_in(asset) if asset == sent
+
+    net = received_amount - fee_in(asset)
+    raise ArgumentError, "Fee consumes Bitvavo acquisition" unless net.positive?
+    net
   end
 
   def cash_leg
@@ -130,6 +157,7 @@ class BitvavoAccount::HistoryRow
       return if fee_currency && ![ "EUR", sent, received ].include?(fee_currency)
       return :buy if sent == "EUR" && received && received != "EUR"
       return :sell if received == "EUR" && sent && sent != "EUR"
+      return :conversion if sent && received && sent != received
       return :withdrawal if type == "withdrawal" && sent && !received
       return unless received && !sent
 
