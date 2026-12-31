@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 class BitvavoAccount::ActivityProcessor
-  ExistingEntry = Data.define(:price_missing, :transaction_id)
+  ExistingEntry = Data.define(:date, :created_at, :price_missing, :transaction_id)
+  class TradeOrderError < StandardError; end
   class ExternalIdConflict < StandardError; end
 
   def initialize(bitvavo_account)
@@ -22,12 +23,10 @@ class BitvavoAccount::ActivityProcessor
 
     preload_entries
     rows = history.filter_map do |raw|
-      BitvavoAccount::HistoryRow.new(raw)
-    rescue StandardError => e
-      record_failure(raw, e)
-      nil
+      BitvavoAccount::HistoryRow.parse(raw) { |error| record_failure(raw, error) }
     end
     rows = bookable_rows(rows)
+    @backfill_times = backfill_times(rows)
     warm_prices(rows)
     rows.each do |row|
       book(row)
@@ -44,9 +43,9 @@ class BitvavoAccount::ActivityProcessor
       @existing = @account.entries.where(source: "bitvavo").where("starts_with(entries.external_id, 'bitvavo_')")
         .joins("LEFT JOIN trades ON entries.entryable_type = 'Trade' AND trades.id = entries.entryable_id")
         .joins("LEFT JOIN transactions ON entries.entryable_type = 'Transaction' AND transactions.id = entries.entryable_id")
-        .pluck(:external_id, Arel.sql("trades.extra -> 'bitvavo' ->> 'price_missing'"),
+        .pluck(:external_id, :date, :created_at, Arel.sql("trades.extra -> 'bitvavo' ->> 'price_missing'"),
           Arel.sql("COALESCE(trades.extra, transactions.extra) -> 'bitvavo' ->> 'transaction_id'"))
-        .to_h { |id, missing, owner| [ id, ExistingEntry.new(missing == "true", owner) ] }
+        .to_h { |id, date, created_at, missing, owner| [ id, ExistingEntry.new(date, created_at, missing == "true", owner) ] }
     end
 
     def bookable_rows(rows)
@@ -80,12 +79,50 @@ class BitvavoAccount::ActivityProcessor
       existing ? existing.transaction_id != row.id : ordinary_ids.include?(row.fee_id)
     end
 
+    # History arrives in execution order, but Sure replays same-day trades
+    # by Entry.created_at. Fit late arrivals between their existing neighbors
+    # without rewriting either neighbor. New trades at the end use Rails' clock.
+    def backfill_times(rows)
+      times = {}
+      return times if @existing.empty?
+
+      rows.select(&:trade?).chunk(&:date).each do |date, trades|
+        previous = nil
+        pending = []
+        trades.each do |row|
+          existing = @existing[row.external_id]
+          unless existing
+            pending << row.external_id
+            next
+          end
+          next unless existing.date == date
+
+          if pending.any?
+            space_backfills(times, pending, previous, existing.created_at)
+            pending.clear
+          end
+          previous = existing.created_at
+        end
+      end
+      times
+    end
+
+    def space_backfills(times, ids, earlier, later)
+      # PostgreSQL stores microseconds. If there is no distinct slot, fail
+      # the affected rows instead of silently assigning the wrong tax lots.
+      step = Rational(1, 1000)
+      step = [ step, (later.to_r - earlier.to_r) / (ids.size + 1) ].min if earlier
+      ids.reverse_each.with_index(1) do |id, index|
+        times[id] = step >= Rational(1, 1_000_000) ? (later - step * index).floor(6) : nil
+      end
+    end
+
     def warm_prices(rows)
       spans = {}
       rows.each do |row|
-        next unless %i[deposit withdrawal].include?(row.action) && row.symbol != "EUR"
-        id = row.external_id
-        next if @existing.key?(id) && !@existing[id].price_missing
+        next unless row.coin_movement?
+        existing = @existing[row.external_id]
+        next if existing && !existing.price_missing
 
         first, last = spans.fetch(row.symbol, [ row.date, row.date ])
         spans[row.symbol] = [ [ first, row.date ].min, [ last, row.date ].max ]
@@ -126,14 +163,14 @@ class BitvavoAccount::ActivityProcessor
       Entry.transaction(requires_new: true) do
         if row.swap?
           book_swap(row, id)
-        elsif row.symbol == "EUR"
-          book_cash_movement(row, id)
-        else
+        elsif row.coin_movement?
           book_coin_movement(row, id)
+        else
+          book_cash_movement(row, id)
         end
         book_fee(row)
       end
-      if !BitvavoAccount::HistoryRow::CORE_TYPES.include?(row.type) && @unknown_types.add?(row.type)
+      if !row.known_type? && @unknown_types.add?(row.type)
         capture("Booked unfamiliar Bitvavo activity by shape", transaction_id: row.id, type: row.type)
       end
     end
@@ -147,9 +184,13 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def book_cash_movement(row, id)
-      label = row.action == :deposit ? "Contribution" : "Withdrawal"
+      kind, label = case row.action
+      when :deposit then [ "funds_movement", "Contribution" ]
+      when :withdrawal then [ "funds_movement", "Withdrawal" ]
+      when :credit then [ "standard", nil ]
+      end
       create_entry(row, id, amount: -row.quantity, currency: "EUR", name: name(row.action, row.quantity, "EUR"),
-        entryable: Transaction.new(kind: "funds_movement", investment_activity_label: label, extra: row.entry_extra))
+        entryable: Transaction.new(kind: kind, investment_activity_label: label, extra: row.entry_extra))
     end
 
     def book_fee(row)
@@ -170,7 +211,8 @@ class BitvavoAccount::ActivityProcessor
         extra["bitvavo"]["price_missing"] = true
         capture("Missing historical Bitvavo activity price", transaction_id: row.id, symbol: row.symbol) unless quote
       end
-      create_trade(row, id, label: "Transfer", quantity: row.net_quantity, price: price,
+      label = %i[staking_reward credit].include?(row.action) ? "Dividend" : Trade::TRANSFER_LABEL
+      create_trade(row, id, label: label, quantity: row.net_quantity, price: price,
         amount: 0, currency: currency, extra: extra)
     end
 
@@ -183,12 +225,15 @@ class BitvavoAccount::ActivityProcessor
     end
 
     def create_entry(row, id, **attributes)
+      if @backfill_times.key?(id)
+        attributes[:created_at] = @backfill_times.fetch(id) || raise(TradeOrderError, "No space between Bitvavo trades")
+      end
       @account.entries.create!(source: "bitvavo", external_id: id, date: row.date, **attributes)
     end
 
     def name(action, quantity, symbol)
       number = quantity.abs.round(8).to_s("F").sub(/\.?0+\z/, "")
-      "#{action.capitalize} #{number} #{symbol}"
+      "#{action.to_s.humanize} #{number} #{symbol}"
     end
 
     def historical_quote(security, date)

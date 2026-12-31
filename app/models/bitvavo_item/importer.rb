@@ -162,18 +162,15 @@ class BitvavoItem::Importer
       end
     end
 
-    # A fully withdrawn coin can still need a fallback quote. Keep it
+    # A closed position can still need a fallback quote. Keep it
     # separate from the positions contributing to the current balance.
     def activity_tickers_eur(rows, assets, tickers)
-      symbols = rows.filter_map do |row|
-        case row["type"]
-        when "deposit" then row["receivedCurrency"]
-        when "withdrawal" then row["sentCurrency"]
-        end
+      symbols = rows.filter_map do |raw|
+        row = BitvavoAccount::HistoryRow.parse(raw)
+        row.symbol if row&.coin_movement?
       end
 
-      (symbols.uniq - assets.pluck(:symbol) - [ CASH_CURRENCY ]).each_with_object({}) do |symbol, prices|
-        next unless symbol.is_a?(String)
+      (symbols.uniq - assets.pluck(:symbol)).each_with_object({}) do |symbol, prices|
         price = usable_price(tickers["#{symbol}-#{CASH_CURRENCY}"])
         prices[symbol] = decimal_string(price) if price
       end
